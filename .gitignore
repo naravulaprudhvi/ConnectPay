@@ -1,0 +1,37 @@
+# Gradle / Android
+*.iml
+.gradle/
+build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.hprof
+
+# IDE
+.idea/
+.DS_Store
+
+# Secrets & Firebase config (never commit real values)
+app/google-services.json
+google-services.json
+.firebaserc
+*.jks
+*.keystore
+keystore.properties
+serviceAccount*.json
+*-firebase-adminsdk-*.json
+.env
+.env.*
+
+# Firebase tooling
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+
+# Functions
+functions/node_modules/
+functions/lib/

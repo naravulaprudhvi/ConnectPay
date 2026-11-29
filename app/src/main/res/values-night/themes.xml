@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.ConnectPay" parent="android:Theme.Material.NoActionBar" />
+</resources>

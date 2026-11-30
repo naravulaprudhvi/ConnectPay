@@ -105,8 +105,16 @@ export async function processTransactionNotification(
         amountMinor,
       }),
     });
-  } else if (type === "GROUP_REQUEST_PAYMENT" && (status === "completed" || status === "success")) {
-    const requestId = typeof data.requestId === "string" ? data.requestId : "";
+  } else if (
+    (type === "GROUP_REQUEST_PAYMENT" || type === "GROUP_COLLECTION_CONTRIBUTION") &&
+    (status === "completed" || status === "success")
+  ) {
+    const requestId =
+      typeof data.requestId === "string"
+        ? data.requestId
+        : typeof data.collectionId === "string"
+        ? data.collectionId
+        : "";
     const [payerDoc, creatorDoc] = await Promise.all([
       senderId ? db.collection("users").doc(senderId).get() : Promise.resolve(null),
       db.collection("users").doc(receiverId).get(),

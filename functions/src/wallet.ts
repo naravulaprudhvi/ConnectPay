@@ -1,7 +1,7 @@
 import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { logger } from "firebase-functions/v2";
-import { defineInt, defineString } from "firebase-functions/params";
+import { defineBoolean, defineInt, defineString } from "firebase-functions/params";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import * as functionsV1 from "firebase-functions/v1";
 import {
@@ -21,7 +21,12 @@ import {
 
 const DEMO_STARTING_BALANCE_MINOR = defineInt("DEMO_STARTING_BALANCE_MINOR", {
   default: DEFAULT_DEMO_STARTING_BALANCE_MINOR,
-  description: "Starting simulated wallet balance in paise (500000 = ₹5,000.00).",
+  description: "Starting simulated wallet balance in paise (1000000 = ₹10,000.00).",
+});
+
+const DEMO_MODE_ENABLED = defineBoolean("DEMO_MODE_ENABLED", {
+  default: true,
+  description: "Enable simulated ₹10,000 demo wallet credits for eligible test accounts.",
 });
 
 const NEW_ACCOUNT_CUTOFF_ISO = defineString("NEW_ACCOUNT_CUTOFF_ISO", {
@@ -36,14 +41,15 @@ export interface WalletInitResult {
 }
 
 /**
- * Credits ₹5,000 exactly once for a newly created account inside an atomic transaction.
- * Never duplicates if called multiple times.
+ * Credits ₹10,000 exactly once for a newly created eligible test account inside an atomic transaction
+ * when demo mode is enabled. Never duplicates if called multiple times.
  */
 async function creditNewAccountWelcomeBonus(uid: string): Promise<WalletInitResult> {
   const db = getFirestore();
   const walletRef = db.collection("wallets").doc(uid);
   const demoCreditTxRef = db.collection("transactions").doc(`demo_credit_${uid}`);
-  const startingBalance = DEMO_STARTING_BALANCE_MINOR.value();
+  const demoModeEnabled = DEMO_MODE_ENABLED.value();
+  const startingBalance = demoModeEnabled ? DEMO_STARTING_BALANCE_MINOR.value() : 0;
 
   const credited = await db.runTransaction(async (tx) => {
     const [walletSnap, creditSnap] = await Promise.all([
@@ -60,33 +66,38 @@ async function creditNewAccountWelcomeBonus(uid: string): Promise<WalletInitResu
       balanceMinor: startingBalance,
       currencyCode: CURRENCY_CODE,
       initialized: true,
-      initialDemoCredited: true,
+      initialDemoCredited: demoModeEnabled && startingBalance > 0,
+      demoMode: demoModeEnabled,
       recoveryNeeded: false,
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     });
 
-    tx.set(demoCreditTxRef, {
-      userId: uid,
-      type: "DEMO_CREDIT",
-      senderId: "SYSTEM_DEMO",
-      receiverId: uid,
-      participantIds: [uid],
-      amountMinor: startingBalance,
-      currencyCode: CURRENCY_CODE,
-      status: "SUCCESS",
-      description: "Welcome bonus – Initial demo wallet credit",
-      createdAt: FieldValue.serverTimestamp(),
-    });
-    return true;
+    if (demoModeEnabled && startingBalance > 0) {
+      tx.set(demoCreditTxRef, {
+        userId: uid,
+        type: "DEMO_CREDIT",
+        senderId: "SYSTEM_DEMO",
+        receiverId: uid,
+        participantIds: [uid],
+        amountMinor: startingBalance,
+        currencyCode: CURRENCY_CODE,
+        status: "COMPLETED",
+        isTestTransaction: true,
+        description: "Demo Wallet Credit",
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      return true;
+    }
+    return false;
   });
 
   if (credited) {
     await dispatchAccountActivityNotification({
       uid,
       activityId: `demo_credit_${uid}`,
-      title: "Welcome Bonus Credited",
-      body: `Your ConnectPay wallet has been credited with ${formatMinorCurrency(startingBalance)} simulated demo balance.`,
+      title: "Demo Wallet Credited",
+      body: `Your ConnectPay demo wallet has been credited with ${formatMinorCurrency(startingBalance)} in simulated test funds.`,
     });
   }
   return { credited, recoveryNeeded: false };
@@ -201,6 +212,7 @@ export const transferMoney = onCall(async (request) => {
       receiverId: request.data?.receiverId,
       amountMinor: request.data?.amountMinor,
       idempotencyKey: request.data?.idempotencyKey,
+      description: request.data?.description,
     });
   } catch (err) {
     const code = err instanceof Error ? err.message : "INVALID_ARGUMENT";
@@ -236,6 +248,13 @@ export const transferMoney = onCall(async (request) => {
       if (idemSnap.exists) {
         const existingTxId = idemSnap.get("transactionId") as string;
         const existingStatus = idemSnap.get("status") as string;
+        const matchesParams =
+          idemSnap.get("senderId") === validated.senderId &&
+          idemSnap.get("receiverId") === validated.receiverId &&
+          Number(idemSnap.get("amountMinor")) === validated.amountMinor;
+        if (!matchesParams) {
+          throw new HttpsError("already-exists", "Idempotency key was already used with different transfer details.");
+        }
         if (existingStatus === "completed" && existingTxId) {
           return { transactionId: existingTxId, duplicate: true };
         }
@@ -274,7 +293,8 @@ export const transferMoney = onCall(async (request) => {
         amountMinor: validated.amountMinor,
         currencyCode: CURRENCY_CODE,
         status: "completed",
-        description: "Direct wallet transfer",
+        isTestTransaction: true,
+        description: validated.description,
         idempotencyKey: validated.idempotencyKey,
         createdAt: FieldValue.serverTimestamp(),
       });

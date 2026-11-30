@@ -82,6 +82,26 @@ class SendMoneyViewModelTest {
         assertEquals(listOf(initialKey, initialKey), walletRepo.recordedKeys)
     }
 
+    @Test
+    fun `searchRecipientExact finds matching user and hides email`() = runTest {
+        val vm = SendMoneyViewModel(
+            preselectedReceiverId = null,
+            authRepository = FakeAuthRepo("alice"),
+            userRepository = FakeUserRepo(listOf(UserProfile("bob", "BobPay", "bob@example.com"))),
+            walletRepository = FakeWalletRepo(balanceMinor = 50_000L),
+        )
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.contacts.isEmpty())
+
+        vm.updateRecipientQuery("bob@example.com")
+        vm.searchRecipientExact()
+        advanceUntilIdle()
+
+        assertEquals("bob", vm.uiState.value.selectedRecipient?.uid)
+        assertEquals("BobPay", vm.uiState.value.selectedRecipient?.username)
+        assertEquals("", vm.uiState.value.selectedRecipient?.email)
+    }
+
     private class FakeAuthRepo(override val currentUserId: String?) : AuthRepository {
         override val isFirebaseConfigured: Boolean = true
         override fun observeSessionState(): Flow<SessionState> = MutableStateFlow(SessionState.SignedIn)
@@ -91,11 +111,21 @@ class SendMoneyViewModelTest {
         override suspend fun logout() = Unit
     }
 
-    private class FakeUserRepo(users: List<UserProfile>) : UserRepository {
+    private class FakeUserRepo(private val users: List<UserProfile>) : UserRepository {
         private val flow = MutableStateFlow(users)
         override fun observeRegisteredUsers(excludeUid: String?): Flow<List<UserProfile>> = flow
         override fun observeUser(uid: String): Flow<UserProfile?> = MutableStateFlow(null)
-        override suspend fun getUsersByIds(uids: Set<String>): Map<String, UserProfile> = emptyMap()
+        override suspend fun getUsersByIds(uids: Set<String>): Map<String, UserProfile> =
+            users.filter { it.uid in uids }.associateBy { it.uid }
+        override suspend fun searchUserByExactIdentifier(query: String, excludeUid: String?): Result<UserProfile?> {
+            val clean = query.trim().lowercase()
+            return Result.success(
+                users.firstOrNull {
+                    it.uid != excludeUid &&
+                        (it.username.lowercase() == clean || it.email.lowercase() == clean)
+                }?.copy(email = ""),
+            )
+        }
         override suspend fun updateProfile(uid: String, username: String, photoUrl: String?) = Result.success(Unit)
         override suspend fun uploadProfilePhoto(uid: String, imageUri: android.net.Uri) = Result.success("")
         override suspend fun syncNotificationPreferences(

@@ -77,7 +77,7 @@ class WalletViewModel(
                     isInitializingWallet.value = false
                     val raw = e.message ?: e.localizedMessage ?: ""
                     walletInitError.value = if (raw.contains("NOT_FOUND", ignoreCase = true) || raw.contains("404", ignoreCase = true)) {
-                        "Wallet initialization Cloud Function is not deployed yet on Firebase."
+                        "Wallet backend endpoint returned not found. Verify Render server or Firebase Functions deployment."
                     } else {
                         e.localizedMessage ?: "Failed to initialize demo wallet."
                     }

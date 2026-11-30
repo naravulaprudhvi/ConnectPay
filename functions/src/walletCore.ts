@@ -1,13 +1,15 @@
 export const CURRENCY_CODE = "INR";
-export const DEFAULT_DEMO_STARTING_BALANCE_MINOR = 500_000; // ₹5,000.00 in paise
+export const DEFAULT_DEMO_STARTING_BALANCE_MINOR = 1_000_000; // ₹10,000.00 in paise
 export const MAX_TRANSFER_MINOR = 10_000_000_00; // ₹10,000,000.00
 export const DEFAULT_NEW_ACCOUNT_CUTOFF_ISO = "2026-11-29T09:00:00.000Z";
+const UID_REGEX = /^[A-Za-z0-9_-]{3,128}$/;
 
 export interface TransferValidationInput {
   senderId: string;
   receiverId: unknown;
   amountMinor: unknown;
   idempotencyKey: unknown;
+  description?: unknown;
 }
 
 export interface ValidatedTransferInput {
@@ -16,11 +18,12 @@ export interface ValidatedTransferInput {
   amountMinor: number;
   idempotencyKey: string;
   idempotencyDocId: string;
+  description: string;
 }
 
 /**
  * Determines whether an account with missing Firestore wallet data is a genuinely new
- * account eligible for the ₹5,000 welcome credit, versus an existing pre-reset account
+ * account eligible for the ₹10,000 demo welcome credit, versus an existing pre-reset account
  * whose wallet record was lost when Firestore was recreated.
  */
 export function isEligibleForWelcomeCredit(
@@ -37,10 +40,10 @@ export function validateTransferInput(input: TransferValidationInput): Validated
   if (!input.senderId) {
     throw new Error("UNAUTHENTICATED");
   }
-  if (typeof input.receiverId !== "string" || input.receiverId.trim().length === 0) {
+  const receiverId = typeof input.receiverId === "string" ? input.receiverId.trim() : "";
+  if (!UID_REGEX.test(receiverId)) {
     throw new Error("INVALID_RECEIVER");
   }
-  const receiverId = input.receiverId.trim();
   if (receiverId === input.senderId) {
     throw new Error("SELF_TRANSFER");
   }
@@ -60,12 +63,15 @@ export function validateTransferInput(input: TransferValidationInput): Validated
     throw new Error("INVALID_IDEMPOTENCY_KEY");
   }
   const cleanKey = input.idempotencyKey.trim().replace(/[^a-zA-Z0-9_-]/g, "_");
+  const rawDesc = typeof input.description === "string" ? input.description.trim() : "";
+  const description = rawDesc ? rawDesc.slice(0, 100) : "Direct wallet transfer";
   return {
     senderId: input.senderId,
     receiverId,
     amountMinor: input.amountMinor,
     idempotencyKey: input.idempotencyKey.trim(),
     idempotencyDocId: `${input.senderId}_${cleanKey}`,
+    description,
   };
 }
 

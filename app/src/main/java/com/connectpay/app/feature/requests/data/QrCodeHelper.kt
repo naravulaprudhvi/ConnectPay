@@ -9,35 +9,96 @@ import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 
+sealed interface ScannedQrTarget {
+    data class Collection(
+        val collectionId: String,
+        val qrToken: String?,
+        val rawPayload: String,
+    ) : ScannedQrTarget
+
+    data class GroupRequest(
+        val requestId: String,
+        val rawPayload: String,
+    ) : ScannedQrTarget
+
+    data class UserTransfer(
+        val recipientUid: String,
+    ) : ScannedQrTarget
+}
+
 object QrCodeHelper {
 
     private val REQUEST_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,64}$")
+    private val UID_REGEX = Regex("^[A-Za-z0-9_-]{3,128}$")
 
-    fun parseRequestId(rawPayload: String): String? {
+    fun buildUserReceiveQrPayload(uid: String): String =
+        "connectpay://transfer?uid=${uid.trim()}"
+
+    fun parseQrTarget(rawPayload: String): ScannedQrTarget? {
         val trimmed = rawPayload.trim()
         if (trimmed.isEmpty()) return null
+
         if (trimmed.startsWith("connectpay://")) {
             return try {
                 val uri = URI(trimmed)
-                if (uri.host != "pay") return null
-                val query = uri.rawQuery ?: return null
-                val reqId = query.split("&")
-                    .mapNotNull { pair ->
-                        val parts = pair.split("=", limit = 2)
-                        if (parts.size == 2 && parts[0] == "requestId") {
-                            URLDecoder.decode(parts[1], StandardCharsets.UTF_8.name()).trim()
-                        } else {
-                            null
-                        }
+                val params = parseQueryParams(uri.rawQuery)
+                when (uri.host) {
+                    "collect" -> {
+                        val id = params["id"]?.takeIf { REQUEST_ID_REGEX.matches(it) } ?: return null
+                        val token = params["t"]?.takeIf { it.isNotBlank() }
+                        ScannedQrTarget.Collection(id, token, trimmed)
                     }
-                    .firstOrNull()
-                    .orEmpty()
-                reqId.takeIf { REQUEST_ID_REGEX.matches(it) }
+                    "pay" -> {
+                        val reqId = params["requestId"]?.takeIf { REQUEST_ID_REGEX.matches(it) } ?: return null
+                        ScannedQrTarget.GroupRequest(reqId, trimmed)
+                    }
+                    "transfer" -> {
+                        val uid = params["uid"]?.takeIf { UID_REGEX.matches(it) } ?: return null
+                        ScannedQrTarget.UserTransfer(uid)
+                    }
+                    else -> null
+                }
             } catch (_: Exception) {
                 null
             }
         }
+
+        if (trimmed.startsWith("https://connectpay.app/collect/")) {
+            return try {
+                val uri = URI(trimmed)
+                val segments = (uri.path ?: "").split("/").filter { it.isNotBlank() }
+                if (segments.size != 2 || segments[0] != "collect") return null
+                val colId = URLDecoder.decode(segments[1], StandardCharsets.UTF_8.name()).trim()
+                if (!REQUEST_ID_REGEX.matches(colId)) return null
+                val token = parseQueryParams(uri.rawQuery)["t"]?.takeIf { it.isNotBlank() }
+                ScannedQrTarget.Collection(colId, token, trimmed)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
         return trimmed.takeIf { REQUEST_ID_REGEX.matches(it) }
+            ?.let { ScannedQrTarget.GroupRequest(it, trimmed) }
+    }
+
+    fun parseRequestId(rawPayload: String): String? =
+        (parseQrTarget(rawPayload) as? ScannedQrTarget.GroupRequest)?.requestId
+
+    fun parseCollectionId(rawPayload: String): String? =
+        (parseQrTarget(rawPayload) as? ScannedQrTarget.Collection)?.collectionId
+
+    private fun parseQueryParams(rawQuery: String?): Map<String, String> {
+        if (rawQuery.isNullOrBlank()) return emptyMap()
+        return rawQuery.split("&")
+            .mapNotNull { pair ->
+                val parts = pair.split("=", limit = 2)
+                if (parts.size == 2 && parts[0].isNotBlank()) {
+                    parts[0] to URLDecoder.decode(parts[1], StandardCharsets.UTF_8.name()).trim()
+                } else {
+                    null
+                }
+            }
+            .toMap()
     }
 
     /**
@@ -56,7 +117,7 @@ object QrCodeHelper {
     fun generateQrBitmap(payload: String, sizePx: Int = 512): Bitmap? {
         if (payload.isBlank() || sizePx <= 0) return null
         return try {
-            val hints = mapOf(EncodeHintType.MARGIN to 1)
+            val hints = mapOf(EncodeHintType.MARGIN to 2)
             val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
             val pixels = IntArray(sizePx * sizePx)
             for (y in 0 until sizePx) {

@@ -60,7 +60,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.connectpay.app.feature.collections.domain.GroupCollectionRepository
 import com.connectpay.app.feature.requests.data.QrCodeHelper
+import com.connectpay.app.feature.requests.data.ScannedQrTarget
 import com.connectpay.app.feature.requests.domain.PaymentRequestRepository
 import com.connectpay.app.ui.components.ConnectPayTopBar
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
@@ -74,8 +76,11 @@ import java.util.concurrent.Executors
 @Composable
 fun QrScannerScreen(
     paymentRequestRepository: PaymentRequestRepository,
+    groupCollectionRepository: GroupCollectionRepository,
     onBack: () -> Unit,
     onRequestValidated: (requestId: String, expectedAmountMinor: Long?) -> Unit,
+    onCollectionValidated: (collectionId: String, qrToken: String?) -> Unit,
+    onUserTransferScanned: (recipientUid: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -113,32 +118,59 @@ fun QrScannerScreen(
         if (scanLocked || isValidating) return
         scanLocked = true
 
-        val parsedId = QrCodeHelper.parseRequestId(raw)
-        if (parsedId == null) {
-            errorMessage = "Unrecognized QR code. Scan a valid ConnectPay payment request QR."
+        val target = QrCodeHelper.parseQrTarget(raw)
+        if (target == null) {
+            errorMessage = "Unrecognized QR code. Scan a valid ConnectPay payment or Group Collection QR."
             return
         }
 
-        isValidating = true
-        errorMessage = null
-        scope.launch {
-            paymentRequestRepository.getPaymentRequestDetails(raw).fold(
-                onSuccess = { details ->
-                    isValidating = false
-                    when {
-                        details.isExpired -> errorMessage = "This payment request has expired (10-minute limit)."
-                        details.alreadyPaid -> errorMessage = "You have already paid your contribution for this request."
-                        details.isCreator -> errorMessage = "You created this request and cannot pay yourself."
-                        !details.isParticipant -> errorMessage = "You are not listed as a payer in this request."
-                        !details.canPay -> errorMessage = "This payment request is no longer active."
-                        else -> onRequestValidated(details.requestId, details.expectedAmountMinor)
-                    }
-                },
-                onFailure = { e ->
-                    isValidating = false
-                    errorMessage = e.localizedMessage ?: "Failed to verify QR payment request."
-                },
-            )
+        when (target) {
+            is ScannedQrTarget.UserTransfer -> {
+                onUserTransferScanned(target.recipientUid)
+            }
+            is ScannedQrTarget.Collection -> {
+                isValidating = true
+                errorMessage = null
+                scope.launch {
+                    groupCollectionRepository.getCollectionDetails(raw).fold(
+                        onSuccess = { details ->
+                            isValidating = false
+                            if (!details.canContribute) {
+                                errorMessage = details.blockReason ?: "This Group Collection is not accepting contributions."
+                            } else {
+                                onCollectionValidated(details.collection.id, target.qrToken)
+                            }
+                        },
+                        onFailure = { e ->
+                            isValidating = false
+                            errorMessage = e.localizedMessage ?: "Failed to verify Group Collection QR."
+                        },
+                    )
+                }
+            }
+            is ScannedQrTarget.GroupRequest -> {
+                isValidating = true
+                errorMessage = null
+                scope.launch {
+                    paymentRequestRepository.getPaymentRequestDetails(raw).fold(
+                        onSuccess = { details ->
+                            isValidating = false
+                            when {
+                                details.isExpired -> errorMessage = "This payment request has expired (10-minute limit)."
+                                details.alreadyPaid -> errorMessage = "You have already paid your contribution for this request."
+                                details.isCreator -> errorMessage = "You created this request and cannot pay yourself."
+                                !details.isParticipant -> errorMessage = "You are not listed as a payer in this request."
+                                !details.canPay -> errorMessage = "This payment request is no longer active."
+                                else -> onRequestValidated(details.requestId, details.expectedAmountMinor)
+                            }
+                        },
+                        onFailure = { e ->
+                            isValidating = false
+                            errorMessage = e.localizedMessage ?: "Failed to verify QR payment request."
+                        },
+                    )
+                }
+            }
         }
     }
 

@@ -112,13 +112,6 @@ export async function dispatchNewMessageNotification(payload: MessagePushPayload
             showPreview,
           });
 
-          await writeInAppNotification(receiverId, built.notificationId, {
-            type: built.type,
-            title: built.title,
-            body: built.body,
-            relatedId: payload.conversationId,
-          });
-
           if (!allowPush) {
             logger.info("Skipped push due to receiver notification preference", {
               receiverId,

@@ -115,6 +115,84 @@ class ChatViewModelTest {
             assertEquals(listOf(listOf("m1")), chatRepo.readCalls)
         }
 
+    @Test
+    fun `deleteForMe hides message only for current user`() = runTest {
+        val chatRepo = FakeChatRepo("alice_bob")
+        val vm = ChatViewModel(
+            conversationId = "alice_bob",
+            authRepository = FakeAuthRepo("bob"),
+            userRepository = FakeUserRepo(),
+            chatRepository = chatRepo,
+            paymentRequestRepository = FakePaymentReqRepo(),
+        )
+        chatRepo.messagesFlow.value = listOf(
+            Message(
+                id = "m1",
+                conversationId = "alice_bob",
+                senderId = "alice",
+                receiverId = "bob",
+                content = "Keep for sender, hide for Bob",
+                sentAtMillis = 1_000L,
+                expiresAtMillis = System.currentTimeMillis() + 86_400_000L,
+            ),
+        )
+        advanceUntilIdle()
+
+        vm.deleteForMe("m1")
+        advanceUntilIdle()
+
+        assertEquals(listOf("m1" to "bob"), chatRepo.deletedForMeCalls)
+        val bobVisible = (vm.uiState.value as com.connectpay.app.core.common.UiState.Success).data.messages
+        assertTrue(bobVisible.isEmpty())
+        val aliceVisible = ChatViewModel.filterVisibleMessages(chatRepo.messagesFlow.value, currentUserId = "alice")
+        assertEquals(listOf("m1"), aliceVisible.map { it.id })
+    }
+
+    @Test
+    fun `deleteForEveryone replaces content for sender and rejects non-sender`() = runTest {
+        val chatRepo = FakeChatRepo("alice_bob")
+        val vmAlice = ChatViewModel(
+            conversationId = "alice_bob",
+            authRepository = FakeAuthRepo("alice"),
+            userRepository = FakeUserRepo(),
+            chatRepository = chatRepo,
+            paymentRequestRepository = FakePaymentReqRepo(),
+        )
+        val vmBob = ChatViewModel(
+            conversationId = "alice_bob",
+            authRepository = FakeAuthRepo("bob"),
+            userRepository = FakeUserRepo(),
+            chatRepository = chatRepo,
+            paymentRequestRepository = FakePaymentReqRepo(),
+        )
+        chatRepo.messagesFlow.value = listOf(
+            Message(
+                id = "m1",
+                conversationId = "alice_bob",
+                senderId = "alice",
+                receiverId = "bob",
+                content = "Sensitive secret",
+                sentAtMillis = 1_000L,
+                expiresAtMillis = System.currentTimeMillis() + 86_400_000L,
+            ),
+        )
+        advanceUntilIdle()
+
+        // Bob is NOT the sender and cannot delete Alice's message for everyone.
+        vmBob.deleteForEveryone("m1")
+        advanceUntilIdle()
+        assertTrue(chatRepo.deletedForEveryoneCalls.isEmpty())
+
+        // Alice (the sender) CAN delete for everyone.
+        vmAlice.deleteForEveryone("m1")
+        advanceUntilIdle()
+        assertEquals(listOf("m1" to "alice"), chatRepo.deletedForEveryoneCalls)
+        val updated = chatRepo.messagesFlow.value.single()
+        assertTrue(updated.deletedForEveryone)
+        assertEquals(Message.DELETED_FOR_EVERYONE_PLACEHOLDER, updated.content)
+        assertNull(updated.imageUrl)
+    }
+
     private class FakeAuthRepo(override val currentUserId: String?) : AuthRepository {
         override val isFirebaseConfigured = true
         override fun observeSessionState(): Flow<SessionState> = MutableStateFlow(SessionState.SignedIn)
@@ -128,6 +206,8 @@ class ChatViewModelTest {
         override fun observeRegisteredUsers(excludeUid: String?) = MutableStateFlow(emptyList<UserProfile>())
         override fun observeUser(uid: String) = MutableStateFlow<UserProfile?>(null)
         override suspend fun getUsersByIds(uids: Set<String>) = emptyMap<String, UserProfile>()
+        override suspend fun searchUserByExactIdentifier(query: String, excludeUid: String?) =
+            Result.success<UserProfile?>(null)
         override suspend fun updateProfile(uid: String, username: String, photoUrl: String?) = Result.success(Unit)
         override suspend fun uploadProfilePhoto(uid: String, imageUri: Uri) = Result.success("")
         override suspend fun syncNotificationPreferences(
@@ -148,6 +228,8 @@ class ChatViewModelTest {
         val messagesFlow = MutableStateFlow<List<Message>>(emptyList())
         val deliveredCalls = mutableListOf<List<String>>()
         val readCalls = mutableListOf<List<String>>()
+        val deletedForMeCalls = mutableListOf<Pair<String, String>>()
+        val deletedForEveryoneCalls = mutableListOf<Pair<String, String>>()
 
         override fun observeConversations(userId: String) = MutableStateFlow(emptyList<Conversation>())
         override fun observeConversation(conversationId: String) = conversationFlow
@@ -192,6 +274,39 @@ class ChatViewModelTest {
         override suspend fun clearUnreadCount(conversationId: String, currentUserId: String) = Result.success(Unit)
         override suspend fun acknowledgePendingDeliveriesForConversation(conversation: Conversation, currentUserId: String) =
             Result.success(0)
+
+        override suspend fun deleteMessageForMe(
+            conversationId: String,
+            messageId: String,
+            currentUserId: String,
+        ): Result<Unit> {
+            deletedForMeCalls += messageId to currentUserId
+            messagesFlow.value = messagesFlow.value.map {
+                if (it.id == messageId) it.copy(deletedFor = it.deletedFor + currentUserId) else it
+            }
+            return Result.success(Unit)
+        }
+
+        override suspend fun deleteMessageForEveryone(
+            conversationId: String,
+            messageId: String,
+            currentUserId: String,
+            isGroup: Boolean,
+        ): Result<Unit> {
+            deletedForEveryoneCalls += messageId to currentUserId
+            messagesFlow.value = messagesFlow.value.map {
+                if (it.id == messageId) {
+                    it.copy(
+                        content = Message.DELETED_FOR_EVERYONE_PLACEHOLDER,
+                        deletedForEveryone = true,
+                        imageUrl = null,
+                    )
+                } else {
+                    it
+                }
+            }
+            return Result.success(Unit)
+        }
     }
 
     private class FakePaymentReqRepo : PaymentRequestRepository {

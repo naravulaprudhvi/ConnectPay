@@ -39,6 +39,14 @@ import com.connectpay.app.feature.authentication.presentation.RegisterScreen
 import com.connectpay.app.feature.authentication.presentation.SplashScreen
 import com.connectpay.app.feature.chat.presentation.ChatScreen
 import com.connectpay.app.feature.chat.presentation.ChatViewModel
+import com.connectpay.app.feature.collections.presentation.CollectionDetailScreen
+import com.connectpay.app.feature.collections.presentation.CollectionDetailViewModel
+import com.connectpay.app.feature.collections.presentation.CollectionsHubScreen
+import com.connectpay.app.feature.collections.presentation.CollectionsHubViewModel
+import com.connectpay.app.feature.collections.presentation.ContributeCollectionScreen
+import com.connectpay.app.feature.collections.presentation.ContributeCollectionViewModel
+import com.connectpay.app.feature.collections.presentation.CreateCollectionScreen
+import com.connectpay.app.feature.collections.presentation.CreateCollectionViewModel
 import com.connectpay.app.feature.home.presentation.ContactsScreen
 import com.connectpay.app.feature.home.presentation.ContactsViewModel
 import com.connectpay.app.feature.home.presentation.HomeScreen
@@ -62,6 +70,7 @@ import com.connectpay.app.feature.settings.presentation.SettingsScreen
 import com.connectpay.app.feature.settings.presentation.SettingsViewModel
 import com.connectpay.app.feature.transactions.presentation.TransactionHistoryScreen
 import com.connectpay.app.feature.transactions.presentation.TransactionsViewModel
+import com.connectpay.app.feature.wallet.presentation.ReceiveMoneyScreen
 import com.connectpay.app.feature.wallet.presentation.SendMoneyScreen
 import com.connectpay.app.feature.wallet.presentation.SendMoneyViewModel
 import com.connectpay.app.feature.wallet.presentation.WalletScreen
@@ -259,8 +268,16 @@ fun ConnectPayNavHost(
                 WalletScreen(
                     viewModel = walletViewModel,
                     onSendMoney = { navController.navigate(Routes.sendMoney()) },
+                    onReceiveMoney = { navController.navigate(Routes.RECEIVE_MONEY) },
                     onScanPay = { navController.navigate(Routes.QR_SCANNER) },
+                    onOpenCollections = { navController.navigate(Routes.COLLECTIONS_HUB) },
                     onOpenTransactions = { navController.navigate(Routes.TRANSACTIONS) },
+                )
+            }
+            composable(Routes.RECEIVE_MONEY) {
+                ReceiveMoneyScreen(
+                    authRepository = container.authRepository,
+                    onBack = { navController.popBackStack() },
                 )
             }
             composable(Routes.PROFILE) {
@@ -334,6 +351,7 @@ fun ConnectPayNavHost(
                         authRepository = container.authRepository,
                         userRepository = container.userRepository,
                         walletRepository = container.walletRepository,
+                        chatRepository = container.chatRepository,
                     ),
                 )
                 SendMoneyScreen(
@@ -381,10 +399,129 @@ fun ConnectPayNavHost(
             composable(Routes.QR_SCANNER) {
                 QrScannerScreen(
                     paymentRequestRepository = container.paymentRequestRepository,
+                    groupCollectionRepository = container.groupCollectionRepository,
                     onBack = { navController.popBackStack() },
                     onRequestValidated = { reqId, expectedMinor ->
                         navController.navigate(Routes.paymentConfirmation(reqId, expectedMinor)) {
                             popUpTo(Routes.QR_SCANNER) { inclusive = true }
+                        }
+                    },
+                    onCollectionValidated = { collectionId, qrToken ->
+                        navController.navigate(Routes.contributeCollection(collectionId, qrToken)) {
+                            popUpTo(Routes.QR_SCANNER) { inclusive = true }
+                        }
+                    },
+                    onUserTransferScanned = { recipientUid ->
+                        navController.navigate(Routes.sendMoney(recipientUid)) {
+                            popUpTo(Routes.QR_SCANNER) { inclusive = true }
+                        }
+                    },
+                )
+            }
+            composable(Routes.COLLECTIONS_HUB) {
+                val vm: CollectionsHubViewModel = viewModel(
+                    factory = CollectionsHubViewModel.factory(
+                        authRepository = container.authRepository,
+                        collectionRepository = container.groupCollectionRepository,
+                    ),
+                )
+                CollectionsHubScreen(
+                    viewModel = vm,
+                    onBack = { navController.popBackStack() },
+                    onCreateCollection = { navController.navigate(Routes.createCollection()) },
+                    onScanQr = { navController.navigate(Routes.QR_SCANNER) },
+                    onOpenCollectionDetail = { id -> navController.navigate(Routes.collectionDetail(id)) },
+                    onOpenContribute = { id, token ->
+                        navController.navigate(Routes.contributeCollection(id, token))
+                    },
+                )
+            }
+            composable(
+                route = Routes.CREATE_COLLECTION,
+                arguments = listOf(
+                    navArgument(Routes.ARG_CONVERSATION_ID) {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                ),
+            ) { entry ->
+                val cid = entry.arguments?.getString(Routes.ARG_CONVERSATION_ID)
+                val vm: CreateCollectionViewModel = viewModel(
+                    key = "create_col_${cid.orEmpty()}",
+                    factory = CreateCollectionViewModel.factory(
+                        conversationId = cid,
+                        authRepository = container.authRepository,
+                        userRepository = container.userRepository,
+                        chatRepository = container.chatRepository,
+                        collectionRepository = container.groupCollectionRepository,
+                    ),
+                )
+                CreateCollectionScreen(
+                    viewModel = vm,
+                    onBack = { navController.popBackStack() },
+                    onCreated = { colId ->
+                        navController.navigate(Routes.collectionDetail(colId)) {
+                            popUpTo(Routes.CREATE_COLLECTION) { inclusive = true }
+                        }
+                    },
+                )
+            }
+            composable(
+                route = Routes.COLLECTION_DETAIL,
+                arguments = listOf(navArgument(Routes.ARG_COLLECTION_ID) { type = NavType.StringType }),
+            ) { entry ->
+                val colId = entry.arguments?.getString(Routes.ARG_COLLECTION_ID).orEmpty()
+                val vm: CollectionDetailViewModel = viewModel(
+                    key = "col_detail_$colId",
+                    factory = CollectionDetailViewModel.factory(
+                        collectionId = colId,
+                        authRepository = container.authRepository,
+                        collectionRepository = container.groupCollectionRepository,
+                    ),
+                )
+                CollectionDetailScreen(
+                    viewModel = vm,
+                    onBack = { navController.popBackStack() },
+                    onContribute = { id, token ->
+                        navController.navigate(Routes.contributeCollection(id, token))
+                    },
+                )
+            }
+            composable(
+                route = Routes.CONTRIBUTE_COLLECTION,
+                arguments = listOf(
+                    navArgument(Routes.ARG_COLLECTION_ID) { type = NavType.StringType },
+                    navArgument(Routes.ARG_QR_TOKEN) {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                ),
+            ) { entry ->
+                val colId = entry.arguments?.getString(Routes.ARG_COLLECTION_ID).orEmpty()
+                val qrToken = entry.arguments?.getString(Routes.ARG_QR_TOKEN)
+                val vm: ContributeCollectionViewModel = viewModel(
+                    key = "col_contrib_${colId}_${qrToken.orEmpty()}",
+                    factory = ContributeCollectionViewModel.factory(
+                        collectionId = colId,
+                        qrToken = qrToken,
+                        authRepository = container.authRepository,
+                        walletRepository = container.walletRepository,
+                        collectionRepository = container.groupCollectionRepository,
+                    ),
+                )
+                ContributeCollectionScreen(
+                    viewModel = vm,
+                    onBack = { navController.popBackStack() },
+                    onOpenCollectionDetail = { id ->
+                        navController.navigate(Routes.collectionDetail(id)) {
+                            popUpTo(Routes.CONTRIBUTE_COLLECTION) { inclusive = true }
+                        }
+                    },
+                    onViewTransactions = {
+                        navController.navigate(Routes.TRANSACTIONS) {
+                            popUpTo(Routes.CONTRIBUTE_COLLECTION) { inclusive = true }
                         }
                     },
                 )

@@ -6,6 +6,7 @@ enum class TransactionType {
     DEMO_CREDIT,
     P2P_TRANSFER,
     GROUP_REQUEST_PAYMENT,
+    GROUP_COLLECTION_CONTRIBUTION,
 }
 
 /** Immutable ledger entry. Named WalletTransaction to avoid clashing with Firestore's Transaction. */
@@ -19,4 +20,6 @@ data class WalletTransaction(
     val type: TransactionType = TransactionType.P2P_TRANSFER,
     val description: String? = null,
     val requestId: String? = null,
+    val collectionId: String? = null,
+    val isTestTransaction: Boolean = false,
 )

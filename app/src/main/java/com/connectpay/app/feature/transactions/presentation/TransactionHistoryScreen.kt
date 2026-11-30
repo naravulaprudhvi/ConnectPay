@@ -90,6 +90,11 @@ fun TransactionHistoryScreen(
             }
 
             selectedTx?.let { tx ->
+                val direction = when {
+                    tx.senderId == "SYSTEM_DEMO" -> "Demo Wallet Credit (Test Funds)"
+                    tx.senderId == data.currentUserId -> "Sent"
+                    else -> "Received"
+                }
                 val senderName = if (tx.senderId == "SYSTEM_DEMO") {
                     "ConnectPay Demo Reserve"
                 } else {
@@ -102,12 +107,13 @@ fun TransactionHistoryScreen(
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Amount: ${MoneyFormatter.format(tx.amountMinor)}", style = MaterialTheme.typography.titleMedium)
+                            Text("Direction: $direction")
                             Text("Type: ${tx.type.name}")
                             Text("Status: ${tx.status.name}")
                             Text("From: $senderName")
                             Text("To: $receiverName")
                             if (!tx.description.isNullOrBlank()) {
-                                Text("Note: ${tx.description}")
+                                Text("Reference: ${tx.description}")
                             }
                             Text("Time: ${DateTimeFormatter.formatFull(tx.createdAtMillis)}")
                             Text(
@@ -116,7 +122,11 @@ fun TransactionHistoryScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                text = "Permanent ledger record (never auto-deleted).",
+                                text = if (tx.isTestTransaction) {
+                                    "Simulated Test Transaction · Permanent demo ledger record."
+                                } else {
+                                    "Permanent ledger record (never auto-deleted)."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )

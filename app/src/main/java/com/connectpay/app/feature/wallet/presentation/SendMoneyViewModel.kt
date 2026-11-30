@@ -7,6 +7,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.connectpay.app.core.common.MoneyFormatter
 import com.connectpay.app.feature.authentication.domain.AuthRepository
 import com.connectpay.app.feature.authentication.domain.model.UserProfile
+import com.connectpay.app.feature.chat.domain.ChatRepository
 import com.connectpay.app.feature.home.domain.UserRepository
 import com.connectpay.app.feature.wallet.domain.WalletRepository
 import com.connectpay.app.feature.wallet.domain.model.Wallet
@@ -15,20 +16,26 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Locale
 import java.util.UUID
 
 data class SendMoneyReceipt(
     val transactionId: String,
     val recipient: UserProfile,
     val amountMinor: Long,
+    val description: String = "Direct wallet transfer",
 )
 
 data class SendMoneyUiState(
     val isLoadingInitial: Boolean = true,
     val wallet: Wallet? = null,
     val contacts: List<UserProfile> = emptyList(),
+    val recipientQuery: String = "",
+    val isSearchingRecipient: Boolean = false,
+    val recipientSearchError: String? = null,
     val selectedRecipient: UserProfile? = null,
     val amountInput: String = "",
+    val noteInput: String = "",
     val idempotencyKey: String = UUID.randomUUID().toString(),
     val isSubmitting: Boolean = false,
     val showConfirmDialog: Boolean = false,
@@ -43,6 +50,7 @@ class SendMoneyViewModel(
     private val authRepository: AuthRepository,
     private val userRepository: UserRepository,
     private val walletRepository: WalletRepository,
+    private val chatRepository: ChatRepository? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SendMoneyUiState())
@@ -67,21 +75,98 @@ class SendMoneyViewModel(
                 _uiState.update { it.copy(wallet = wallet, isLoadingInitial = false) }
             }
         }
-        viewModelScope.launch {
-            userRepository.observeRegisteredUsers(excludeUid = uid).collect { users ->
-                _uiState.update { state ->
-                    val preselected = if (state.selectedRecipient == null && !preselectedReceiverId.isNullOrBlank()) {
-                        users.firstOrNull { it.uid == preselectedReceiverId }
-                    } else {
-                        state.selectedRecipient
+        if (!preselectedReceiverId.isNullOrBlank()) {
+            viewModelScope.launch {
+                val target = userRepository.getUsersByIds(setOf(preselectedReceiverId))[preselectedReceiverId]
+                    ?.copy(email = "")
+                if (target != null) {
+                    _uiState.update { state ->
+                        val merged = (state.contacts + target).distinctBy { it.uid }
+                        state.copy(
+                            contacts = merged,
+                            selectedRecipient = state.selectedRecipient ?: target,
+                            isLoadingInitial = false,
+                        )
                     }
-                    state.copy(
-                        contacts = users,
-                        selectedRecipient = preselected,
-                        isLoadingInitial = false,
-                    )
                 }
             }
+        }
+        if (chatRepository != null) {
+            viewModelScope.launch {
+                chatRepository.observeConversations(uid).collect { conversations ->
+                    val otherIds = conversations
+                        .flatMap { it.participantIds }
+                        .filter { it != uid && it.isNotBlank() }
+                        .toSet()
+                    val resolved = userRepository.getUsersByIds(otherIds)
+                        .values
+                        .map { it.copy(email = "") }
+                        .sortedBy { it.username.lowercase(Locale.US) }
+                    _uiState.update { state ->
+                        val preselected = state.selectedRecipient
+                            ?: preselectedReceiverId?.let { id -> resolved.firstOrNull { it.uid == id } }
+                        val merged = if (preselected != null && resolved.none { it.uid == preselected.uid }) {
+                            resolved + preselected
+                        } else {
+                            resolved
+                        }
+                        state.copy(
+                            contacts = merged,
+                            selectedRecipient = preselected,
+                            isLoadingInitial = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateRecipientQuery(query: String) {
+        _uiState.update { it.copy(recipientQuery = query, recipientSearchError = null) }
+    }
+
+    fun searchRecipientExact() {
+        val uid = authRepository.currentUserId
+        if (!authRepository.isFirebaseConfigured || uid == null) return
+        val query = _uiState.value.recipientQuery.trim()
+        if (query.length < 2) {
+            _uiState.update { it.copy(recipientSearchError = "Enter an exact username or email.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSearchingRecipient = true, recipientSearchError = null) }
+            userRepository.searchUserByExactIdentifier(query, excludeUid = uid).fold(
+                onSuccess = { found ->
+                    if (found == null) {
+                        _uiState.update {
+                            it.copy(
+                                isSearchingRecipient = false,
+                                recipientSearchError = "No user found with that exact username or email.",
+                            )
+                        }
+                    } else {
+                        _uiState.update { state ->
+                            val merged = (listOf(found) + state.contacts).distinctBy { it.uid }
+                            state.copy(
+                                isSearchingRecipient = false,
+                                contacts = merged,
+                                selectedRecipient = found,
+                                recipientError = null,
+                                recipientSearchError = null,
+                                idempotencyKey = UUID.randomUUID().toString(),
+                            )
+                        }
+                    }
+                },
+                onFailure = { e ->
+                    _uiState.update {
+                        it.copy(
+                            isSearchingRecipient = false,
+                            recipientSearchError = e.localizedMessage ?: "Search failed.",
+                        )
+                    }
+                },
+            )
         }
     }
 
@@ -103,6 +188,15 @@ class SendMoneyViewModel(
                 amountError = null,
                 submitError = null,
                 idempotencyKey = UUID.randomUUID().toString(),
+            )
+        }
+    }
+
+    fun updateNote(value: String) {
+        _uiState.update {
+            it.copy(
+                noteInput = value.take(100),
+                submitError = null,
             )
         }
     }
@@ -139,6 +233,7 @@ class SendMoneyViewModel(
         val amountMinor = MoneyFormatter.parseToMinorUnits(state.amountInput) ?: return
         // Reuse the SAME idempotencyKey for retries of the same payment draft.
         val key = state.idempotencyKey
+        val cleanNote = state.noteInput.trim().ifBlank { "Direct wallet transfer" }
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmitting = true, showConfirmDialog = false, submitError = null) }
@@ -146,6 +241,7 @@ class SendMoneyViewModel(
                 receiverId = recipient.uid,
                 amountMinor = amountMinor,
                 idempotencyKey = key,
+                description = cleanNote,
             ).fold(
                 onSuccess = { txId ->
                     _uiState.update {
@@ -155,6 +251,7 @@ class SendMoneyViewModel(
                                 transactionId = txId,
                                 recipient = recipient,
                                 amountMinor = amountMinor,
+                                description = cleanNote,
                             ),
                             idempotencyKey = UUID.randomUUID().toString(),
                         )
@@ -178,6 +275,7 @@ class SendMoneyViewModel(
             authRepository: AuthRepository,
             userRepository: UserRepository,
             walletRepository: WalletRepository,
+            chatRepository: ChatRepository? = null,
         ) = viewModelFactory {
             initializer {
                 SendMoneyViewModel(
@@ -185,6 +283,7 @@ class SendMoneyViewModel(
                     authRepository = authRepository,
                     userRepository = userRepository,
                     walletRepository = walletRepository,
+                    chatRepository = chatRepository,
                 )
             }
         }

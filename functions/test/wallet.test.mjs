@@ -8,9 +8,9 @@ import {
   validateTransferInput,
 } from "../lib/walletCore.js";
 
-test("default demo starting balance is ₹5,000 (500000 paise)", () => {
-  assert.equal(DEFAULT_DEMO_STARTING_BALANCE_MINOR, 500_000);
-  assert.equal(formatMinorCurrency(DEFAULT_DEMO_STARTING_BALANCE_MINOR), "₹5,000.00");
+test("default demo starting balance is ₹10,000 (1000000 paise)", () => {
+  assert.equal(DEFAULT_DEMO_STARTING_BALANCE_MINOR, 1_000_000);
+  assert.equal(formatMinorCurrency(DEFAULT_DEMO_STARTING_BALANCE_MINOR), "₹10,000.00");
 });
 
 test("isEligibleForWelcomeCredit separates new accounts from pre-reset accounts", () => {

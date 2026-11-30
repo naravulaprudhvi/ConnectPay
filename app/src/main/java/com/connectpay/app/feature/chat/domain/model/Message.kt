@@ -28,4 +28,13 @@ data class Message(
     val expiresAtMillis: Long?,
     val status: MessageStatus = MessageStatus.SENT,
     val imageUrl: String? = null,
-)
+    val deletedFor: Set<String> = emptySet(),
+    val deletedForEveryone: Boolean = false,
+    val deletedAtMillis: Long? = null,
+) {
+    fun isDeletedFor(uid: String): Boolean = uid in deletedFor
+
+    companion object {
+        const val DELETED_FOR_EVERYONE_PLACEHOLDER = "This message was deleted"
+    }
+}

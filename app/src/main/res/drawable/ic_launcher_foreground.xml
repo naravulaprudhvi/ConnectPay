@@ -1,10 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Simple chat-bubble glyph inside the adaptive-icon safe zone. -->
+    <!-- Outer geometric C arc -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M34,38 h40 a6,6 0 0 1 6,6 v22 a6,6 0 0 1 -6,6 H52 l-10,10 v-10 h-8 a6,6 0 0 1 -6,-6 V44 a6,6 0 0 1 6,-6 z" />
+        android:fillColor="#00000000"
+        android:pathData="M64.5,40.5 A18.5,18.5 0 1,0 64.5,67.5"
+        android:strokeWidth="8.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+    <!-- Interlocking geometric P settlement bridge -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M51.5,66.5 L51.5,42 L64,42 A8,8 0 0,1 64,58 L51.5,58"
+        android:strokeWidth="7.5"
+        android:strokeColor="#FF2DD4BF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 </vector>

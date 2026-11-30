@@ -18,6 +18,17 @@ import {
 } from "./services/firestoreListeners";
 import { resolveOneSignalEnvConfig } from "./services/oneSignalCore";
 import { OneSignalDispatchResult, sendOneSignalNotification } from "./services/oneSignalService";
+import {
+  cancelGroupCollectionServer,
+  contributeToGroupCollectionServer,
+  createGroupCollectionServer,
+  getGroupCollectionDetailsServer,
+} from "./services/groupCollectionService";
+import {
+  getPublicProfilesBatchServer,
+  lookupUserByExactIdentifierServer,
+} from "./services/userLookupService";
+import { ensureWalletServer, executeWalletTransferServer } from "./services/walletService";
 
 export interface CreateAppOptions {
   authMiddleware?: RequestHandler;
@@ -81,6 +92,17 @@ export function createApp(options: CreateAppOptions = {}) {
     keyGenerator: (req: Request) =>
       (req as AuthenticatedRequest).authenticatedUid || req.ip || "anonymous",
     message: { error: "Too many notification requests. Please slow down." },
+  });
+
+  // Strict per-UID rate limiting for user exact lookup to prevent brute-force email probing.
+  const lookupLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: Math.min(rateLimitMax, 20),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req: Request) =>
+      (req as AuthenticatedRequest).authenticatedUid || req.ip || "anonymous",
+    message: { error: "Too many user lookup requests. Please wait a minute." },
   });
 
   app.get("/health", (_req: Request, res: Response) => {
@@ -220,6 +242,210 @@ export function createApp(options: CreateAppOptions = {}) {
           outcome: result.outcome,
           notificationId: result.notificationId,
         });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // ----- Private Exact User Lookup (never exposes emails) -----
+
+  app.post(
+    "/api/users/lookup",
+    authMiddleware,
+    lookupLimiter,
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const authenticatedUid = req.authenticatedUid;
+        if (!authenticatedUid) {
+          res.status(401).json({ error: "Authentication required." });
+          return;
+        }
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const result = await lookupUserByExactIdentifierServer({
+          authenticatedUid,
+          query: body.query,
+        });
+        res.status(200).json({ ok: true, ...result });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.post(
+    "/api/users/public-batch",
+    authMiddleware,
+    notificationLimiter,
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const authenticatedUid = req.authenticatedUid;
+        if (!authenticatedUid) {
+          res.status(401).json({ error: "Authentication required." });
+          return;
+        }
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const result = await getPublicProfilesBatchServer({
+          authenticatedUid,
+          uids: body.uids,
+        });
+        res.status(200).json({ ok: true, ...result });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // ----- Demo Wallet, User Transfers & Group Collection APIs -----
+
+  app.post(
+    "/api/wallet/ensure",
+    authMiddleware,
+    notificationLimiter,
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const uid = req.authenticatedUid;
+        if (!uid) {
+          res.status(401).json({ error: "Authentication required." });
+          return;
+        }
+        const result = await ensureWalletServer(uid);
+        res.status(200).json({ ok: true, ...result });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.post(
+    "/api/wallet/transfer",
+    authMiddleware,
+    notificationLimiter,
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const senderId = req.authenticatedUid;
+        if (!senderId) {
+          res.status(401).json({ error: "Authentication required." });
+          return;
+        }
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const result = await executeWalletTransferServer({
+          senderId,
+          receiverId: body.receiverId,
+          amountMinor: body.amountMinor,
+          idempotencyKey: body.idempotencyKey,
+          description: body.description,
+        });
+        res.status(200).json({ ok: true, ...result });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.post(
+    "/api/collections/create",
+    authMiddleware,
+    notificationLimiter,
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const creatorId = req.authenticatedUid;
+        if (!creatorId) {
+          res.status(401).json({ error: "Authentication required." });
+          return;
+        }
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const result = await createGroupCollectionServer({
+          creatorId,
+          title: body.title,
+          description: body.description,
+          category: body.category,
+          targetAmountMinor: body.targetAmountMinor,
+          suggestedAmountMinor: body.suggestedAmountMinor,
+          expiresAtMillis: body.expiresAtMillis,
+          visibility: body.visibility,
+          contributorPrivacy: body.contributorPrivacy,
+          allowMultipleContributions: body.allowMultipleContributions,
+          conversationId: body.conversationId,
+          invitedMemberIds: body.invitedMemberIds,
+        });
+        res.status(200).json({ ok: true, ...result });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.post(
+    "/api/collections/details",
+    authMiddleware,
+    notificationLimiter,
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const uid = req.authenticatedUid;
+        if (!uid) {
+          res.status(401).json({ error: "Authentication required." });
+          return;
+        }
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const result = await getGroupCollectionDetailsServer({
+          uid,
+          qrPayload: body.qrPayload,
+          collectionId: body.collectionId,
+        });
+        res.status(200).json({ ok: true, ...result });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.post(
+    "/api/collections/contribute",
+    authMiddleware,
+    notificationLimiter,
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const contributorId = req.authenticatedUid;
+        if (!contributorId) {
+          res.status(401).json({ error: "Authentication required." });
+          return;
+        }
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const result = await contributeToGroupCollectionServer({
+          contributorId,
+          collectionId: body.collectionId,
+          qrPayload: body.qrPayload,
+          qrToken: body.qrToken,
+          amountMinor: body.amountMinor,
+          idempotencyKey: body.idempotencyKey,
+          note: body.note,
+          anonymousToOthers: body.anonymousToOthers,
+        });
+        res.status(200).json({ ok: true, ...result });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.post(
+    "/api/collections/cancel",
+    authMiddleware,
+    notificationLimiter,
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const uid = req.authenticatedUid;
+        if (!uid) {
+          res.status(401).json({ error: "Authentication required." });
+          return;
+        }
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const result = await cancelGroupCollectionServer({
+          uid,
+          collectionId: body.collectionId,
+        });
+        res.status(200).json(result);
       } catch (err) {
         next(err);
       }

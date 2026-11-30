@@ -18,11 +18,14 @@ object Routes {
     const val ARG_CONVERSATION_ID = "conversationId"
     const val ARG_RECEIVER_ID = "receiverId"
     const val ARG_REQUEST_ID = "requestId"
+    const val ARG_COLLECTION_ID = "collectionId"
+    const val ARG_QR_TOKEN = "qrToken"
     const val ARG_PRESELECTED_AMOUNT = "amountMinor"
 
     const val CHAT = "chat/{$ARG_CONVERSATION_ID}"
     const val SEND_MONEY_BASE = "send_money"
     const val SEND_MONEY = "$SEND_MONEY_BASE?$ARG_RECEIVER_ID={$ARG_RECEIVER_ID}"
+    const val RECEIVE_MONEY = "receive_money"
     const val TRANSACTIONS = "transactions"
     const val NOTIFICATIONS = "notifications"
     const val SETTINGS = "settings"
@@ -32,11 +35,28 @@ object Routes {
     const val GROUP_REQUEST_DETAIL = "group_request/{$ARG_REQUEST_ID}"
     const val PAYMENT_CONFIRMATION = "payment_confirmation/{$ARG_REQUEST_ID}?$ARG_PRESELECTED_AMOUNT={$ARG_PRESELECTED_AMOUNT}"
 
+    const val COLLECTIONS_HUB = "collections_hub"
+    const val CREATE_COLLECTION_BASE = "create_collection"
+    const val CREATE_COLLECTION = "$CREATE_COLLECTION_BASE?$ARG_CONVERSATION_ID={$ARG_CONVERSATION_ID}"
+    const val COLLECTION_DETAIL = "collection_detail/{$ARG_COLLECTION_ID}"
+    const val CONTRIBUTE_COLLECTION = "contribute_collection/{$ARG_COLLECTION_ID}?$ARG_QR_TOKEN={$ARG_QR_TOKEN}"
+
     fun chat(conversationId: String) = "chat/${Uri.encode(conversationId)}"
 
     fun sendMoney(receiverId: String? = null): String =
         if (receiverId.isNullOrBlank()) SEND_MONEY_BASE
         else "$SEND_MONEY_BASE?$ARG_RECEIVER_ID=${Uri.encode(receiverId)}"
+
+    fun createCollection(conversationId: String? = null): String =
+        if (conversationId.isNullOrBlank()) CREATE_COLLECTION_BASE
+        else "$CREATE_COLLECTION_BASE?$ARG_CONVERSATION_ID=${Uri.encode(conversationId)}"
+
+    fun collectionDetail(collectionId: String) =
+        "collection_detail/${Uri.encode(collectionId)}"
+
+    fun contributeCollection(collectionId: String, qrToken: String? = null): String =
+        if (qrToken.isNullOrBlank()) "contribute_collection/${Uri.encode(collectionId)}"
+        else "contribute_collection/${Uri.encode(collectionId)}?$ARG_QR_TOKEN=${Uri.encode(qrToken)}"
 
     fun createGroupRequest(conversationId: String) =
         "create_group_request/${Uri.encode(conversationId)}"

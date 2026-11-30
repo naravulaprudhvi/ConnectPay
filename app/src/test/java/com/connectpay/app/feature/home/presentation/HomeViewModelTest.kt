@@ -81,6 +81,8 @@ class HomeViewModelTest {
         override fun observeRegisteredUsers(excludeUid: String?) = MutableStateFlow(emptyList<UserProfile>())
         override fun observeUser(uid: String) = MutableStateFlow<UserProfile?>(null)
         override suspend fun getUsersByIds(uids: Set<String>) = emptyMap<String, UserProfile>()
+        override suspend fun searchUserByExactIdentifier(query: String, excludeUid: String?) =
+            Result.success<UserProfile?>(null)
         override suspend fun updateProfile(uid: String, username: String, photoUrl: String?) = Result.success(Unit)
         override suspend fun uploadProfilePhoto(uid: String, imageUri: Uri) = Result.success("")
         override suspend fun syncNotificationPreferences(
@@ -128,6 +130,14 @@ class HomeViewModelTest {
             conversation: Conversation,
             currentUserId: String,
         ) = Result.success(0)
+        override suspend fun deleteMessageForMe(conversationId: String, messageId: String, currentUserId: String) =
+            Result.success(Unit)
+        override suspend fun deleteMessageForEveryone(
+            conversationId: String,
+            messageId: String,
+            currentUserId: String,
+            isGroup: Boolean,
+        ) = Result.success(Unit)
     }
 
     private class FakeWalletRepo(private val ensureResult: Result<Unit>) : WalletRepository {

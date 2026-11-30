@@ -73,7 +73,12 @@ class ChatViewModel(
         isConversationVisible.value = visible
     }
 
-    fun sendMessage(content: String, imageUri: Uri? = null, onSent: () -> Unit = {}) {
+    fun sendMessage(
+        content: String,
+        imageUri: Uri? = null,
+        onSent: () -> Unit = {},
+        onFailure: (String) -> Unit = {},
+    ) {
         val currentState = (_uiState.value as? UiState.Success)?.data ?: return
         val isGroup = currentState.isGroup
         val receiverId = if (isGroup) "" else currentState.otherUserId.orEmpty()
@@ -100,9 +105,44 @@ class ChatViewModel(
                 },
                 onFailure = { e ->
                     isSending.value = false
-                    sendError.value = e.localizedMessage ?: "Failed to send message."
+                    val errMsg = e.localizedMessage ?: "Failed to send message."
+                    sendError.value = errMsg
+                    onFailure(errMsg)
                 },
             )
+        }
+    }
+
+    fun deleteForMe(messageId: String) {
+        val currentUid = authRepository.currentUserId ?: return
+        viewModelScope.launch {
+            sendError.value = null
+            chatRepository.deleteMessageForMe(
+                conversationId = conversationId,
+                messageId = messageId,
+                currentUserId = currentUid,
+            ).onFailure { e ->
+                sendError.value = e.localizedMessage ?: "Could not delete message."
+            }
+        }
+    }
+
+    fun deleteForEveryone(messageId: String) {
+        val currentState = (_uiState.value as? UiState.Success)?.data ?: return
+        val currentUid = authRepository.currentUserId ?: return
+        val target = currentState.messages.firstOrNull { it.id == messageId } ?: return
+        if (target.senderId != currentUid || target.deletedForEveryone) return
+
+        viewModelScope.launch {
+            sendError.value = null
+            chatRepository.deleteMessageForEveryone(
+                conversationId = conversationId,
+                messageId = messageId,
+                currentUserId = currentUid,
+                isGroup = currentState.isGroup,
+            ).onFailure { e ->
+                sendError.value = e.localizedMessage ?: "Could not delete message for everyone."
+            }
         }
     }
 
@@ -156,6 +196,7 @@ class ChatViewModel(
                     // Case A: Chat is actively visible in foreground -> mark incoming messages READ.
                     val toMarkRead = messages
                         .filter { msg ->
+                            if (msg.isDeletedFor(currentUid)) return@filter false
                             if (msg.senderId == currentUid) return@filter false
                             if (msg.id in markedReadMessageIds) return@filter false
                             if (isGroup) currentUid !in msg.readBy else msg.status != MessageStatus.READ
@@ -184,6 +225,8 @@ class ChatViewModel(
                     // Screen off or app backgrounded while Chat is mounted -> mark DELIVERED only, never READ.
                     val toMarkDelivered = messages
                         .filter { msg ->
+                            if (msg.isDeletedFor(currentUid)) return@filter false
+                            if (msg.deletedForEveryone) return@filter false
                             if (msg.senderId == currentUid) return@filter false
                             if (msg.id in markedDeliveredMessageIds) return@filter false
                             if (isGroup) {
@@ -214,7 +257,7 @@ class ChatViewModel(
                     otherUser = resolvedOtherId?.let { users[it] },
                     otherUserId = resolvedOtherId,
                     memberDirectory = users,
-                    messages = filterNonExpired(messages),
+                    messages = filterVisibleMessages(messages, currentUid),
                     groupRequests = requests,
                     isSending = sending,
                     sendError = error,
@@ -230,6 +273,13 @@ class ChatViewModel(
     }
 
     companion object {
+        internal fun filterVisibleMessages(
+            messages: List<Message>,
+            currentUserId: String,
+            nowMillis: Long = System.currentTimeMillis(),
+        ): List<Message> = filterNonExpired(messages, nowMillis)
+            .filterNot { it.isDeletedFor(currentUserId) }
+
         internal fun filterNonExpired(messages: List<Message>, nowMillis: Long = System.currentTimeMillis()): List<Message> =
             messages.filter { msg ->
                 val exp = msg.expiresAtMillis

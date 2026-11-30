@@ -586,46 +586,40 @@ test("C) partial FCM failure retries only failed device and FCM timeout bounds w
   assert.equal(store.get("notificationDeliveries/msg_m_timeout_bob").lockOwnerId, undefined);
 });
 
-test("D) group recipient notification write failure is isolated and retry recovers cleanly", async () => {
-  const failCreatePaths = new Set(["users/bob/notifications/msg_mgrp_bob"]);
-  const { store, db } = createMockFirebase(
-    {
-      "conversations/grp_1": {
-        type: "group",
-        title: "Team Trip",
-        participantIds: ["alice", "bob", "carol"],
-      },
-      "conversations/grp_1/messages/mgrp": {
-        senderId: "alice",
-        receiverId: "",
-        content: "Group hello",
-        sentAt: Timestamp.fromMillis(1_700_000_000_000),
-      },
-      "users/alice": { username: "Alice" },
-      "users/bob": { username: "Bob" },
-      "users/carol": { username: "Carol" },
-      "users/bob/fcmTokens/hash_bob": { token: "tok-bob" },
-      "users/carol/fcmTokens/hash_carol": { token: "tok-carol" },
-      // Carol already has an in-app notification marked read=true (must stay preserved on retry).
-      "users/carol/notifications/msg_mgrp_carol": {
-        type: "GROUP_MESSAGE",
-        title: "Team Trip",
-        body: "New message in Team Trip from Alice",
-        relatedId: "grp_1",
-        read: true,
-      },
+test("D) group recipient delivery failure is isolated, retry recovers, and no in-app notification docs are created for chat messages", async () => {
+  const { store, db } = createMockFirebase({
+    "conversations/grp_1": {
+      type: "group",
+      title: "Team Trip",
+      participantIds: ["alice", "bob", "carol"],
     },
-    { failCreatePaths }
-  );
+    "conversations/grp_1/messages/mgrp": {
+      senderId: "alice",
+      receiverId: "",
+      content: "Group hello",
+      sentAt: Timestamp.fromMillis(1_700_000_000_000),
+    },
+    "users/alice": { username: "Alice" },
+    "users/bob": { username: "Bob" },
+    "users/carol": { username: "Carol" },
+    "users/bob/fcmTokens/hash_bob": { token: "tok-bob" },
+    "users/carol/fcmTokens/hash_carol": { token: "tok-carol" },
+  });
 
+  let bobShouldFailOnce = true;
   const sentToTokens = [];
   const messaging = {
     async sendEachForMulticast(msg) {
-      sentToTokens.push(...msg.tokens);
       return {
-        successCount: msg.tokens.length,
-        failureCount: 0,
-        responses: msg.tokens.map(() => ({ success: true })),
+        successCount: msg.tokens.filter((t) => !(t === "tok-bob" && bobShouldFailOnce)).length,
+        failureCount: msg.tokens.filter((t) => t === "tok-bob" && bobShouldFailOnce).length,
+        responses: msg.tokens.map((t) => {
+          if (t === "tok-bob" && bobShouldFailOnce) {
+            return { success: false, error: { code: "messaging/server-unavailable" } };
+          }
+          sentToTokens.push(t);
+          return { success: true };
+        }),
       };
     },
   };
@@ -639,10 +633,9 @@ test("D) group recipient notification write failure is isolated and retry recove
     { receiverId: "carol", outcome: "sent" },
   ]);
   assert.deepEqual(sentToTokens, ["tok-carol"]);
-  assert.equal(store.get("users/carol/notifications/msg_mgrp_carol").read, true);
 
-  // Clear Bob's transient Firestore write failure and retry: only Bob sends, Carol is already_sent.
-  failCreatePaths.clear();
+  // Clear Bob's transient delivery failure and retry: only Bob sends, Carol is already_sent.
+  bobShouldFailOnce = false;
   const retry = await processChatMessageNotification(
     { authenticatedUid: "alice", conversationId: "grp_1", messageId: "mgrp" },
     { db, messaging }
@@ -652,8 +645,8 @@ test("D) group recipient notification write failure is isolated and retry recove
     { receiverId: "carol", outcome: "already_sent" },
   ]);
   assert.deepEqual(sentToTokens, ["tok-carol", "tok-bob"]);
-  assert.equal(store.get("users/bob/notifications/msg_mgrp_bob").read, false);
-  assert.equal(store.get("users/carol/notifications/msg_mgrp_carol").read, true);
+  assert.equal(store.has("users/bob/notifications/msg_mgrp_bob"), false);
+  assert.equal(store.has("users/carol/notifications/msg_mgrp_carol"), false);
 });
 
 test("invalid tokens are pruned and failed expiresAt update reports false", async () => {
@@ -1075,4 +1068,36 @@ test("buildHighPriorityDataMulticastMessage and chat/debug dispatchers omit noti
   assert.equal(capturedPayloads[0].data.body, "Alice: Data-only background message");
   assert.equal(capturedPayloads[1].data.title, "Ping");
   assert.equal(capturedPayloads[1].data.body, "Wake test");
+});
+
+test("processChatMessageNotification skips deletedForEveryone messages without dispatching pushes", async () => {
+  const { db } = createMockFirebase({
+    "conversations/alice_bob": { type: "direct", participantIds: ["alice", "bob"] },
+    "conversations/alice_bob/messages/m_deleted": {
+      senderId: "alice",
+      receiverId: "bob",
+      content: "This message was deleted",
+      deletedForEveryone: true,
+      sentAt: Timestamp.fromMillis(1_700_000_000_000),
+    },
+    "users/alice": { username: "Alice" },
+    "users/bob": { username: "Bob" },
+    "users/bob/fcmTokens/h_bob": { token: "tok-bob" },
+  });
+
+  let sendCount = 0;
+  const messaging = {
+    async sendEachForMulticast() {
+      sendCount += 1;
+      return { successCount: 0, failureCount: 0, responses: [] };
+    },
+  };
+
+  const result = await processChatMessageNotification(
+    { authenticatedUid: "alice", conversationId: "alice_bob", messageId: "m_deleted" },
+    { db, messaging }
+  );
+  assert.deepEqual(result.deliveries, []);
+  assert.equal(result.expiresAtStamped, false);
+  assert.equal(sendCount, 0);
 });

@@ -100,13 +100,22 @@ class FirestoreChatRepository(
 
                         val deliveredBy = doc.readTimestampMap("deliveredBy")
                         val readBy = doc.readTimestampMap("readBy")
+                        @Suppress("UNCHECKED_CAST")
+                        val deletedForMap = doc.get("deletedFor") as? Map<String, Any?>
+                        val deletedFor = deletedForMap
+                            ?.entries
+                            ?.mapNotNull { (uid, flag) -> if (flag == true) uid else null }
+                            ?.toSet()
+                            .orEmpty()
+                        val deletedForEveryone = doc.getBoolean("deletedForEveryone") == true
+                        val deletedAt = doc.getTimestamp("deletedAt")?.toDate()?.time
 
                         Message(
                             id = doc.id,
                             conversationId = conversationId,
                             senderId = senderId,
                             receiverId = receiverId,
-                            content = content,
+                            content = if (deletedForEveryone) Message.DELETED_FOR_EVERYONE_PLACEHOLDER else content,
                             sentAtMillis = sentAt,
                             deliveredAtMillis = deliveredAt,
                             readAtMillis = readAt,
@@ -114,7 +123,10 @@ class FirestoreChatRepository(
                             readBy = readBy,
                             expiresAtMillis = expiresAt,
                             status = status,
-                            imageUrl = doc.getString("imageUrl"),
+                            imageUrl = if (deletedForEveryone) null else doc.getString("imageUrl"),
+                            deletedFor = deletedFor,
+                            deletedForEveryone = deletedForEveryone,
+                            deletedAtMillis = deletedAt,
                         )
                     }
                     trySend(list)
@@ -444,6 +456,104 @@ class FirestoreChatRepository(
             ).getOrThrow()
         }
         pendingIds.size
+    }
+
+    override suspend fun deleteMessageForMe(
+        conversationId: String,
+        messageId: String,
+        currentUserId: String,
+    ): Result<Unit> = suspendRunCatching {
+        check(firebase.isConfigured) { "Firebase is not configured." }
+        firebase.firestore
+            .collection(FirestorePaths.CONVERSATIONS)
+            .document(conversationId)
+            .collection(FirestorePaths.MESSAGES)
+            .document(messageId)
+            .update("deletedFor.$currentUserId", true)
+            .await()
+        Unit
+    }
+
+    override suspend fun deleteMessageForEveryone(
+        conversationId: String,
+        messageId: String,
+        currentUserId: String,
+        isGroup: Boolean,
+    ): Result<Unit> = suspendRunCatching {
+        check(firebase.isConfigured) { "Firebase is not configured." }
+        val convRef = firebase.firestore.collection(FirestorePaths.CONVERSATIONS).document(conversationId)
+        val messagesRef = convRef.collection(FirestorePaths.MESSAGES)
+        val msgRef = messagesRef.document(messageId)
+
+        val latestMessageId = runCatching {
+            messagesRef
+                .orderBy("sentAt", Query.Direction.DESCENDING)
+                .limit(1)
+                .get()
+                .await()
+                .documents
+                .firstOrNull()
+                ?.id
+        }.getOrNull()
+
+        firebase.firestore.runTransaction { tx ->
+            val convSnap = tx.get(convRef)
+            val msgSnap = tx.get(msgRef)
+            if (!msgSnap.exists()) return@runTransaction
+            val senderId = msgSnap.getString("senderId")
+            require(senderId == currentUserId) { "Only the sender can delete a message for everyone." }
+            if (msgSnap.getBoolean("deletedForEveryone") == true) return@runTransaction
+
+            tx.update(
+                msgRef,
+                mapOf(
+                    "content" to Message.DELETED_FOR_EVERYONE_PLACEHOLDER,
+                    "text" to Message.DELETED_FOR_EVERYONE_PLACEHOLDER,
+                    "imageUrl" to null,
+                    "deletedForEveryone" to true,
+                    "deletedAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+
+            if (convSnap.exists()) {
+                val convUpdates = mutableMapOf<String, Any>()
+                if (latestMessageId == messageId) {
+                    convUpdates["lastMessagePreview"] = Message.DELETED_FOR_EVERYONE_PLACEHOLDER
+                    convUpdates["updatedAt"] = FieldValue.serverTimestamp()
+                }
+                @Suppress("UNCHECKED_CAST")
+                val unreadMap = convSnap.get("unreadCounts") as? Map<String, Any?>
+                if (isGroup) {
+                    @Suppress("UNCHECKED_CAST")
+                    val participants = (convSnap.get("participantIds") as? List<*>)
+                        ?.mapNotNull { it as? String }
+                        .orEmpty()
+                    @Suppress("UNCHECKED_CAST")
+                    val readBy = msgSnap.get("readBy") as? Map<String, Any?>
+                    for (uid in participants) {
+                        if (uid != currentUserId && readBy?.containsKey(uid) != true) {
+                            val currentUnread = (unreadMap?.get(uid) as? Number)?.toLong() ?: 0L
+                            if (currentUnread > 0L) {
+                                convUpdates["unreadCounts.$uid"] = (currentUnread - 1L).coerceAtLeast(0L)
+                            }
+                        }
+                    }
+                } else {
+                    val receiverId = msgSnap.getString("receiverId")
+                    val status = msgSnap.getString("status")?.lowercase(Locale.US) ?: "sent"
+                    if (!receiverId.isNullOrBlank() && receiverId != currentUserId && status != "read") {
+                        val currentUnread = (unreadMap?.get(receiverId) as? Number)?.toLong() ?: 0L
+                        if (currentUnread > 0L) {
+                            convUpdates["unreadCounts.$receiverId"] = (currentUnread - 1L).coerceAtLeast(0L)
+                        }
+                    }
+                }
+                if (convUpdates.isNotEmpty()) {
+                    tx.update(convRef, convUpdates)
+                }
+            }
+        }.await()
+        Unit
     }
 
     private fun DocumentSnapshot.readTimestampMap(field: String): Map<String, Long> {

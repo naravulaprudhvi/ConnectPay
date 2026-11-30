@@ -1,5 +1,6 @@
 package com.connectpay.app.feature.home.presentation
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,12 +15,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -29,10 +32,12 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -65,6 +70,7 @@ fun ContactsScreen(
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var groupTitle by remember { mutableStateOf("") }
     var selectedGroupMembers by remember { mutableStateOf(setOf<String>()) }
+    var selectedProfileUser by remember { mutableStateOf<UserProfile?>(null) }
 
     val users = (state as? com.connectpay.app.core.common.UiState.Success)?.data?.users.orEmpty()
 
@@ -92,19 +98,95 @@ fun ContactsScreen(
                 ConnectPayTextField(
                     value = data.query,
                     onValueChange = viewModel::updateQuery,
-                    label = "Search registered users",
-                    placeholder = "Search by username or email",
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    label = "Find user on ConnectPay",
+                    placeholder = "Enter exact username or email",
+                    leadingIcon = { Icon(Icons.Default.PersonSearch, contentDescription = null) },
                     trailingIcon = {
-                        if (data.query.isNotEmpty()) {
-                            IconButton(onClick = { viewModel.updateQuery("") }) {
-                                Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (data.isSearchingUser) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else if (data.query.isNotBlank()) {
+                                IconButton(onClick = viewModel::searchExactUser) {
+                                    Icon(Icons.Default.Search, contentDescription = "Search exact user")
+                                }
+                            }
+                            if (data.query.isNotEmpty()) {
+                                IconButton(onClick = { viewModel.updateQuery("") }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                                }
                             }
                         }
                     },
                     imeAction = ImeAction.Search,
-                    modifier = Modifier.padding(top = 8.dp, bottom = 12.dp),
+                    onImeAction = viewModel::searchExactUser,
+                    errorText = data.searchError,
+                    modifier = Modifier.padding(top = 10.dp, bottom = 10.dp),
                 )
+
+                data.exactSearchMatch?.let { matchedUser ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .clickable { selectedProfileUser = matchedUser },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            UserAvatar(displayName = matchedUser.username, photoUrl = matchedUser.photoUrl, size = 44.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = matchedUser.username,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "Exact match · Tap to view profile",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = { selectedProfileUser = matchedUser },
+                            ) {
+                                Text("Profile")
+                            }
+                        }
+                    }
+                }
+
+                if (data.searchNotFound) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    ) {
+                        Text(
+                            text = "No user found with exact username or email \"${data.query.trim()}\".",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                }
 
                 data.actionError?.let { error ->
                     Card(
@@ -122,13 +204,13 @@ fun ContactsScreen(
                     }
                 }
 
-                if (data.users.isEmpty()) {
+                if (data.users.isEmpty() && data.exactSearchMatch == null) {
                     EmptyState(
-                        title = if (data.query.isBlank()) "No registered contacts yet" else "No matching users",
+                        title = if (data.query.isBlank()) "Your contacts list is private" else "No matching known contacts",
                         message = if (data.query.isBlank()) {
-                            "Register a second account on another device to chat, form groups, and transfer simulated funds."
+                            "People you chat with appear here. To add someone new, search using their exact username or email above."
                         } else {
-                            "Try another username or email address."
+                            "Press Search to look up an exact username or email across ConnectPay."
                         },
                         icon = Icons.Default.People,
                     )
@@ -143,6 +225,7 @@ fun ContactsScreen(
                                 user = user,
                                 unreadCount = data.unreadByUserId[user.uid] ?: 0,
                                 isOpeningChat = data.openingChatUserId == user.uid,
+                                onOpenProfile = { selectedProfileUser = user },
                                 onChat = { viewModel.openChatWith(user, onOpenChat) },
                                 onPay = { onSendMoney(user.uid) },
                             )
@@ -151,6 +234,55 @@ fun ContactsScreen(
                 }
             }
         }
+    }
+
+    selectedProfileUser?.let { targetUser ->
+        AlertDialog(
+            onDismissRequest = { selectedProfileUser = null },
+            title = { Text("ConnectPay Profile") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    UserAvatar(
+                        displayName = targetUser.username,
+                        photoUrl = targetUser.photoUrl,
+                        size = 72.dp,
+                    )
+                    Text(
+                        text = targetUser.username,
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    Text(
+                        text = "ConnectPay Member · Private profile",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        selectedProfileUser = null
+                        viewModel.openChatWith(targetUser, onOpenChat)
+                    },
+                ) {
+                    Text("Start Conversation")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = {
+                        selectedProfileUser = null
+                        onSendMoney(targetUser.uid)
+                    },
+                ) {
+                    Text("Send Money")
+                }
+            },
+        )
     }
 
     if (showCreateGroupDialog) {
@@ -225,12 +357,16 @@ private fun ContactCard(
     user: UserProfile,
     unreadCount: Int,
     isOpeningChat: Boolean,
+    onOpenProfile: () -> Unit,
     onChat: () -> Unit,
     onPay: () -> Unit,
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.small,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenProfile),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Row(
@@ -249,7 +385,7 @@ private fun ContactCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = user.email,
+                    text = if (unreadCount > 0) "$unreadCount unread message(s)" else "ConnectPay contact",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

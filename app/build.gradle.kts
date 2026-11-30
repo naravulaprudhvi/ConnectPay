@@ -56,7 +56,7 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("long", "DEMO_STARTING_BALANCE_MINOR", "500000L")
+        buildConfigField("long", "DEMO_STARTING_BALANCE_MINOR", "1000000L")
         buildConfigField("int", "MESSAGE_RETENTION_DAYS", "15")
         buildConfigField("String", "NOTIFICATION_BACKEND_URL", "\"$escapedNotificationBackendUrl\"")
         buildConfigField("String", "ONESIGNAL_APP_ID", "\"$escapedOneSignalAppId\"")

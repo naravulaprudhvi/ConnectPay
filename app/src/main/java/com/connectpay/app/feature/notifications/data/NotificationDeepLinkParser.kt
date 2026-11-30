@@ -15,22 +15,29 @@ import java.util.Locale
 object NotificationDeepLinkParser {
 
     fun fromIntent(intent: Intent?): NotificationDeepLink? {
-        val extras = intent?.extras ?: return null
-        val type = extras.getString(ConnectPayMessagingService.EXTRA_NOTIFICATION_TYPE)
-            ?: extras.getString("type")
-            ?: return null
-        return NotificationDeepLink(
-            type = type.uppercase(Locale.US),
-            conversationId = extras.getString(ConnectPayMessagingService.EXTRA_CONVERSATION_ID)
-                ?: extras.getString("conversationId"),
-            requestId = extras.getString(ConnectPayMessagingService.EXTRA_REQUEST_ID)
-                ?: extras.getString("requestId"),
-            transactionId = extras.getString(ConnectPayMessagingService.EXTRA_TRANSACTION_ID)
-                ?: extras.getString("transactionId"),
-            relatedUserId = extras.getString("relatedUserId"),
-            relatedId = extras.getString("relatedId"),
-            destination = extras.getString("deepLink") ?: extras.getString("destination"),
-        )
+        val extras = intent?.extras
+        val type = extras?.getString(ConnectPayMessagingService.EXTRA_NOTIFICATION_TYPE)
+            ?: extras?.getString("type")
+        if (type != null) {
+            return NotificationDeepLink(
+                type = type.uppercase(Locale.US),
+                conversationId = extras?.getString(ConnectPayMessagingService.EXTRA_CONVERSATION_ID)
+                    ?: extras?.getString("conversationId"),
+                requestId = extras?.getString(ConnectPayMessagingService.EXTRA_REQUEST_ID)
+                    ?: extras?.getString("requestId"),
+                transactionId = extras?.getString(ConnectPayMessagingService.EXTRA_TRANSACTION_ID)
+                    ?: extras?.getString("transactionId"),
+                relatedUserId = extras?.getString("relatedUserId"),
+                relatedId = extras?.getString("relatedId"),
+                destination = extras?.getString("deepLink") ?: extras?.getString("destination"),
+            )
+        }
+        val viewUri = intent?.dataString?.trim()?.takeIf { it.startsWith("connectpay://", ignoreCase = true) }
+        return if (viewUri != null) {
+            NotificationDeepLink(type = "DEEP_LINK", destination = viewUri)
+        } else {
+            null
+        }
     }
 
     fun fromOneSignalPayload(additionalData: JSONObject?, launchUrl: String? = null): NotificationDeepLink? {
@@ -111,6 +118,15 @@ object NotificationDeepLinkParser {
                 ?.takeIf { it.isNotBlank() }
                 ?.let(Routes::groupRequestDetail)
                 ?: Routes.NOTIFICATIONS
+            "collect" -> {
+                val id = (firstSegment ?: queryParams["id"])?.takeIf { it.isNotBlank() }
+                if (id != null) Routes.contributeCollection(id, queryParams["t"]) else Routes.COLLECTIONS_HUB
+            }
+            "transfer" -> {
+                val uid = (firstSegment ?: queryParams["uid"])?.takeIf { it.isNotBlank() }
+                Routes.sendMoney(uid)
+            }
+            "wallet" -> Routes.WALLET
             "transactions" -> Routes.TRANSACTIONS
             "contacts" -> Routes.CONTACTS
             "notifications" -> Routes.NOTIFICATIONS

@@ -17,13 +17,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -97,7 +100,12 @@ fun SendMoneyScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text("Recipient: ${receipt.recipient.username}", style = MaterialTheme.typography.bodyMedium)
-                        Text("Email: ${receipt.recipient.email}", style = MaterialTheme.typography.bodySmall)
+                        Text("Reference: ${receipt.description}", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = "Demo Wallet — Simulated Test Transfer",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                         Text(
                             text = "Transaction ID: ${receipt.transactionId}",
                             style = MaterialTheme.typography.labelSmall,
@@ -159,8 +167,17 @@ fun SendMoneyScreen(
                 label = "Amount (₹)",
                 placeholder = "e.g. 250.00",
                 keyboardType = KeyboardType.Decimal,
-                imeAction = ImeAction.Done,
+                imeAction = ImeAction.Next,
                 errorText = state.amountError,
+                enabled = !state.isSubmitting,
+            )
+
+            ConnectPayTextField(
+                value = state.noteInput,
+                onValueChange = viewModel::updateNote,
+                label = "Description or reference (optional)",
+                placeholder = "e.g. Lunch split or test transfer",
+                imeAction = ImeAction.Done,
                 enabled = !state.isSubmitting,
             )
 
@@ -178,6 +195,31 @@ fun SendMoneyScreen(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Select Recipient", style = MaterialTheme.typography.titleMedium)
+                ConnectPayTextField(
+                    value = state.recipientQuery,
+                    onValueChange = viewModel::updateRecipientQuery,
+                    label = "Find user by exact username or email",
+                    placeholder = "Enter exact username or email",
+                    imeAction = ImeAction.Search,
+                    onImeAction = viewModel::searchRecipientExact,
+                    errorText = state.recipientSearchError,
+                    enabled = !state.isSubmitting && !state.isSearchingRecipient,
+                    trailingIcon = {
+                        if (state.isSearchingRecipient) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            IconButton(
+                                onClick = viewModel::searchRecipientExact,
+                                enabled = state.recipientQuery.trim().length >= 2,
+                            ) {
+                                Icon(Icons.Default.Search, contentDescription = "Find user")
+                            }
+                        }
+                    },
+                )
                 state.recipientError?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -187,7 +229,7 @@ fun SendMoneyScreen(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     ) {
                         Text(
-                            text = "No other registered users available yet. Register another account to test transfers.",
+                            text = "Search an exact username or email above to pay someone on ConnectPay.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp),
@@ -222,7 +264,7 @@ fun SendMoneyScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(user.username, style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        user.email,
+                                        text = "ConnectPay user",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -263,15 +305,26 @@ fun SendMoneyScreen(
     if (state.showConfirmDialog) {
         val recipient = state.selectedRecipient
         val amountMinor = MoneyFormatter.parseToMinorUnits(state.amountInput)
+        val availableMinor = state.wallet?.balanceMinor
         if (recipient != null && amountMinor != null) {
             AlertDialog(
                 onDismissRequest = viewModel::dismissConfirmation,
                 title = { Text("Confirm Transfer") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Send ${MoneyFormatter.format(amountMinor)} to ${recipient.username}?")
+                        Text("Recipient: ${recipient.username}", style = MaterialTheme.typography.titleSmall)
+                        Text("Amount: ${MoneyFormatter.format(amountMinor)}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                        if (availableMinor != null) {
+                            Text(
+                                text = "Available balance: ${MoneyFormatter.format(availableMinor)} -> After transfer: ${MoneyFormatter.format((availableMinor - amountMinor).coerceAtLeast(0L))}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (state.noteInput.isNotBlank()) {
+                            Text("Note: ${state.noteInput.trim()}", style = MaterialTheme.typography.bodySmall)
+                        }
                         Text(
-                            text = "This simulated transfer executes atomically on the server and records an immutable ledger entry.",
+                            text = "Simulated Demo Wallet transfer. Debits and credits execute atomically on the server.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -22,3 +22,10 @@ export {
   payGroupPaymentRequest,
   expirePaymentRequests,
 } from "./paymentRequests";
+export {
+  createGroupCollection,
+  getGroupCollectionDetails,
+  contributeToGroupCollection,
+  cancelGroupCollection,
+} from "./groupCollections";
+export { lookupUserByIdentifier, getPublicProfiles } from "./users";

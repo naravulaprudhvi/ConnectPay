@@ -10,8 +10,15 @@ interface WalletRepository {
     suspend fun ensureWallet(): Result<Unit>
 
     /**
-     * Must call the trusted backend function (FunctionNames.TRANSFER_MONEY).
+     * Must call the trusted backend endpoint/function to execute an atomic transfer.
      * Clients never write balances. Returns the new transaction id.
      */
     suspend fun transfer(receiverId: String, amountMinor: Long, idempotencyKey: String): Result<String>
+
+    suspend fun transfer(
+        receiverId: String,
+        amountMinor: Long,
+        idempotencyKey: String,
+        description: String,
+    ): Result<String> = transfer(receiverId, amountMinor, idempotencyKey)
 }

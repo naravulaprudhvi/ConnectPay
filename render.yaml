@@ -24,3 +24,7 @@ services:
         value: "25000"
       - key: ONESIGNAL_REQUEST_TIMEOUT_MS
         value: "15000"
+      - key: QR_SIGNING_SECRET
+        sync: false
+      - key: DEMO_MODE_ENABLED
+        value: "true"

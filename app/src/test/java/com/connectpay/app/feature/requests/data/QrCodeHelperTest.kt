@@ -22,4 +22,21 @@ class QrCodeHelperTest {
         assertEquals(3_333L, shares["u3"])
         assertEquals(10_000L, shares.values.sum())
     }
+
+    @Test
+    fun `parseQrTarget distinguishes collections, share URLs, transfer receive QRs, and group requests`() {
+        assertEquals(
+            ScannedQrTarget.Collection("col_12345678", "deadbeef1234", "connectpay://collect?id=col_12345678&t=deadbeef1234"),
+            QrCodeHelper.parseQrTarget("connectpay://collect?id=col_12345678&t=deadbeef1234"),
+        )
+        assertEquals(
+            ScannedQrTarget.Collection("col_12345678", null, "https://connectpay.app/collect/col_12345678"),
+            QrCodeHelper.parseQrTarget("https://connectpay.app/collect/col_12345678"),
+        )
+        assertEquals(
+            ScannedQrTarget.UserTransfer("bob_uid_01"),
+            QrCodeHelper.parseQrTarget(QrCodeHelper.buildUserReceiveQrPayload("bob_uid_01")),
+        )
+        assertNull(QrCodeHelper.parseQrTarget("https://evil.example/collect/col_12345678"))
+    }
 }

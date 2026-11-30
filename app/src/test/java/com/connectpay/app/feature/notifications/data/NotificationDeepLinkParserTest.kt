@@ -69,4 +69,24 @@ class NotificationDeepLinkParserTest {
     fun `returns null when neither type nor destination is present`() {
         assertNull(NotificationDeepLinkParser.fromMap(emptyMap()))
     }
+
+    @Test
+    fun `resolves group collection and transfer deep link URIs`() {
+        val collectLink = NotificationDeepLink(
+            type = "DEEP_LINK",
+            destination = "connectpay://collect?id=col_99887766&t=abc123",
+        )
+        val transferLink = NotificationDeepLink(
+            type = "DEEP_LINK",
+            destination = "connectpay://transfer?uid=bob_123",
+        )
+        assertEquals(
+            Routes.contributeCollection("col_99887766", "abc123"),
+            NotificationDeepLinkParser.resolveRoute(collectLink),
+        )
+        assertEquals(
+            Routes.sendMoney("bob_123"),
+            NotificationDeepLinkParser.resolveRoute(transferLink),
+        )
+    }
 }

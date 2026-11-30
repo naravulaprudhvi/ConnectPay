@@ -21,7 +21,9 @@ service cloud.firestore {
     }
 
     match /users/{uid} {
-      allow read: if isSignedIn();
+      // Strictly owner-only: no other user can get or list private user documents,
+      // preventing email exposure and client-side user enumeration.
+      allow read: if isOwner(uid);
       allow create: if isOwner(uid)
         && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameLower', 'email', 'photoUrl', 'createdAt'])
         && request.resource.data.keys().hasAll(['username', 'email', 'createdAt'])
@@ -61,6 +63,39 @@ service cloud.firestore {
       }
     }
 
+    // Separate non-sensitive public profile directory (no email or preferences).
+    // Direct get by known UID is permitted; list/querying is forbidden to prevent enumeration.
+    match /publicProfiles/{uid} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameLower', 'photoUrl', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['uid', 'username', 'usernameLower', 'updatedAt'])
+        && request.resource.data.uid == uid
+        && request.resource.data.username is string
+        && request.resource.data.username.size() >= 3
+        && request.resource.data.username.size() <= 30
+        && request.resource.data.usernameLower is string
+        && (!('photoUrl' in request.resource.data) || request.resource.data.photoUrl == null || request.resource.data.photoUrl is string)
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameLower', 'photoUrl', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'username',
+          'usernameLower',
+          'photoUrl',
+          'updatedAt'
+        ])
+        && request.resource.data.uid == uid
+        && request.resource.data.username is string
+        && request.resource.data.username.size() >= 3
+        && request.resource.data.username.size() <= 30
+        && request.resource.data.usernameLower is string
+        && (!('photoUrl' in request.resource.data) || request.resource.data.photoUrl == null || request.resource.data.photoUrl is string)
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
     // Wallet balances, ledger records, idempotency keys, and payment requests are NEVER client-writable.
     match /wallets/{uid} {
       allow read: if isOwner(uid);
@@ -83,6 +118,34 @@ service cloud.firestore {
         || request.auth.uid in conversationData(resource.data.conversationId).participantIds
       );
       allow write: if false;
+    }
+
+    // Group Collections (fundraisers, events, trips, donations) are strictly server-managed.
+    // Aggregate counters live on groupCollections/{id}; individual contribution receipts are isolated.
+    match /groupCollections/{collectionId} {
+      allow get: if isSignedIn() && (
+        resource.data.visibility == 'OPEN_LINK'
+        || request.auth.uid == resource.data.creatorId
+        || request.auth.uid in resource.data.get('invitedMemberIds', [])
+      );
+      allow list: if isSignedIn() && (
+        request.auth.uid == resource.data.creatorId
+        || request.auth.uid in resource.data.get('invitedMemberIds', [])
+      );
+      allow write: if false;
+
+      match /contributions/{contributionId} {
+        // Organizer can view all contributions; contributors can read only their own receipts.
+        allow read: if isSignedIn() && (
+          request.auth.uid == resource.data.contributorId
+          || request.auth.uid == get(/databases/$(database)/documents/groupCollections/$(collectionId)).data.creatorId
+        );
+        allow write: if false;
+      }
+
+      match /contributors/{uid} {
+        allow read, write: if false;
+      }
     }
 
     match /conversations/{conversationId} {
@@ -125,6 +188,14 @@ service cloud.firestore {
           && request.resource.data.unreadCounts.diff(resource.data.get('unreadCounts', {})).affectedKeys().hasOnly([request.auth.uid])
           && request.resource.data.unreadCounts[request.auth.uid] is int
           && request.resource.data.unreadCounts[request.auth.uid] >= 0
+        )
+        || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessagePreview', 'unreadCounts'])
+          && request.resource.data.lastMessagePreview == 'This message was deleted'
+        )
+        || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessagePreview'])
+          && request.resource.data.lastMessagePreview == 'This message was deleted'
         )
       );
       allow delete: if false;
@@ -203,6 +274,28 @@ service cloud.firestore {
             && !(request.auth.uid in resource.data.get('readBy', {}))
             && request.resource.data.readBy[request.auth.uid] == request.time
             && request.resource.data.deliveredBy[request.auth.uid] == request.time
+          )
+          // Delete for me: any participant can hide a message only for their own UID.
+          || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletedFor'])
+            && request.resource.data.deletedFor.diff(resource.data.get('deletedFor', {})).affectedKeys().hasOnly([request.auth.uid])
+            && request.resource.data.deletedFor[request.auth.uid] == true
+          )
+          // Delete for everyone: only the original sender can scrub message content & media globally.
+          || (
+            resource.data.senderId == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'deletedForEveryone',
+              'deletedAt',
+              'content',
+              'text',
+              'imageUrl'
+            ])
+            && request.resource.data.deletedForEveryone == true
+            && request.resource.data.deletedAt == request.time
+            && request.resource.data.content == 'This message was deleted'
+            && request.resource.data.text == 'This message was deleted'
+            && request.resource.data.imageUrl == null
           )
         );
 

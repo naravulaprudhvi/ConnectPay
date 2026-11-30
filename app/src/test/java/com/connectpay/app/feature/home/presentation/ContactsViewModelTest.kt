@@ -1,0 +1,192 @@
+package com.connectpay.app.feature.home.presentation
+
+import android.net.Uri
+import com.connectpay.app.core.common.UiState
+import com.connectpay.app.feature.authentication.domain.AuthRepository
+import com.connectpay.app.feature.authentication.domain.SessionState
+import com.connectpay.app.feature.authentication.domain.model.UserProfile
+import com.connectpay.app.feature.chat.domain.ChatRepository
+import com.connectpay.app.feature.chat.domain.model.Conversation
+import com.connectpay.app.feature.chat.domain.model.Message
+import com.connectpay.app.feature.home.domain.UserRepository
+import com.connectpay.app.feature.notifications.data.FirestoreNotificationRepository
+import com.connectpay.app.feature.notifications.domain.model.NotificationType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ContactsViewModelTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setup() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `newly registered users do not appear in contacts without an existing conversation`() = runTest {
+        val users = listOf(
+            UserProfile(uid = "alice", username = "Alice", email = "alice@secret.com"),
+            UserProfile(uid = "bob", username = "Bob", email = "bob@secret.com"),
+            UserProfile(uid = "newbie", username = "NewUser", email = "newbie@secret.com"),
+        )
+        val conversations = listOf(
+            Conversation(id = "alice_bob", participantIds = listOf("alice", "bob")),
+        )
+        val vm = ContactsViewModel(
+            authRepository = FakeAuthRepo("alice"),
+            userRepository = FakeUserRepo(users),
+            chatRepository = FakeChatRepo(conversations),
+        )
+        advanceUntilIdle()
+
+        val state = (vm.uiState.value as UiState.Success).data
+        assertEquals(listOf("bob"), state.users.map { it.uid })
+        assertEquals("", state.users.single().email)
+    }
+
+    @Test
+    fun `searchExactUser requires exact identifier and redacts private email`() = runTest {
+        val users = listOf(
+            UserProfile(uid = "alice", username = "Alice", email = "alice@secret.com"),
+            UserProfile(uid = "charlie", username = "CharliePay", email = "charlie@secret.com"),
+        )
+        val vm = ContactsViewModel(
+            authRepository = FakeAuthRepo("alice"),
+            userRepository = FakeUserRepo(users),
+            chatRepository = FakeChatRepo(emptyList()),
+        )
+        advanceUntilIdle()
+
+        // Partial match must NOT discover the user.
+        vm.updateQuery("Charlie")
+        vm.searchExactUser()
+        advanceUntilIdle()
+        var data = (vm.uiState.value as UiState.Success).data
+        assertNull(data.exactSearchMatch)
+        assertTrue(data.searchNotFound)
+
+        // Exact email discovers the user while scrubbing email from the displayed profile.
+        vm.updateQuery("CHARLIE@SECRET.COM")
+        vm.searchExactUser()
+        advanceUntilIdle()
+        data = (vm.uiState.value as UiState.Success).data
+        assertNotNull(data.exactSearchMatch)
+        assertEquals("charlie", data.exactSearchMatch?.uid)
+        assertEquals("CharliePay", data.exactSearchMatch?.username)
+        assertEquals("", data.exactSearchMatch?.email)
+        assertFalse(data.searchNotFound)
+    }
+
+    @Test
+    fun `notifications repository excludes individual chat types from in-app feed`() {
+        assertFalse(FirestoreNotificationRepository.isFeedEligibleType(NotificationType.NEW_MESSAGE))
+        assertFalse(FirestoreNotificationRepository.isFeedEligibleType(NotificationType.GROUP_MESSAGE))
+        assertTrue(FirestoreNotificationRepository.isFeedEligibleType(NotificationType.MONEY_RECEIVED))
+        assertTrue(FirestoreNotificationRepository.isFeedEligibleType(NotificationType.PAYMENT_SENT))
+        assertTrue(FirestoreNotificationRepository.isFeedEligibleType(NotificationType.PAYMENT_REQUEST_CREATED))
+        assertTrue(FirestoreNotificationRepository.isFeedEligibleType(NotificationType.PAYMENT_REQUEST_PAID))
+        assertTrue(FirestoreNotificationRepository.isFeedEligibleType(NotificationType.ACCOUNT_ACTIVITY))
+    }
+
+    private class FakeAuthRepo(override val currentUserId: String?) : AuthRepository {
+        override val isFirebaseConfigured = true
+        override fun observeSessionState(): Flow<SessionState> = MutableStateFlow(SessionState.SignedIn)
+        override fun observeCurrentUserProfile(): Flow<UserProfile?> = MutableStateFlow(null)
+        override suspend fun register(username: String, email: String, password: String) = Result.success(Unit)
+        override suspend fun login(email: String, password: String) = Result.success(Unit)
+        override suspend fun logout() = Unit
+    }
+
+    private class FakeUserRepo(private val directory: List<UserProfile>) : UserRepository {
+        override fun observeRegisteredUsers(excludeUid: String?) = MutableStateFlow(directory)
+        override fun observeUser(uid: String) = MutableStateFlow<UserProfile?>(null)
+        override suspend fun getUsersByIds(uids: Set<String>) =
+            directory.filter { it.uid in uids }.associateBy { it.uid }
+
+        override suspend fun searchUserByExactIdentifier(query: String, excludeUid: String?): Result<UserProfile?> {
+            val clean = query.trim().lowercase()
+            return Result.success(
+                directory.firstOrNull {
+                    it.uid != excludeUid &&
+                        (it.username.lowercase() == clean || it.email.lowercase() == clean)
+                }?.copy(email = ""),
+            )
+        }
+
+        override suspend fun updateProfile(uid: String, username: String, photoUrl: String?) = Result.success(Unit)
+        override suspend fun uploadProfilePhoto(uid: String, imageUri: Uri) = Result.success("")
+        override suspend fun syncNotificationPreferences(
+            uid: String,
+            messageNotificationsEnabled: Boolean,
+            groupNotificationsEnabled: Boolean,
+            paymentNotificationsEnabled: Boolean,
+            requestNotificationsEnabled: Boolean,
+            accountNotificationsEnabled: Boolean,
+            showMessagePreviewInNotifications: Boolean,
+        ) = Result.success(Unit)
+    }
+
+    private class FakeChatRepo(conversations: List<Conversation>) : ChatRepository {
+        private val flow = MutableStateFlow(conversations)
+        override fun observeConversations(userId: String) = flow
+        override fun observeConversation(conversationId: String) = MutableStateFlow<Conversation?>(null)
+        override fun observeMessages(conversationId: String) = MutableStateFlow<List<Message>>(emptyList())
+        override suspend fun getOrCreateConversation(currentUserId: String, otherUserId: String) = Result.success("a_b")
+        override suspend fun createGroupConversation(title: String, creatorId: String, memberIds: List<String>) =
+            Result.success("grp_1")
+        override suspend fun sendMessage(
+            conversationId: String,
+            receiverId: String,
+            content: String,
+            imageUri: Uri?,
+            isGroup: Boolean,
+        ) = Result.success(Unit)
+        override suspend fun markMessagesAsDelivered(
+            conversationId: String,
+            messageIds: List<String>,
+            currentUserId: String,
+            isGroup: Boolean,
+        ) = Result.success(Unit)
+        override suspend fun markMessagesAsRead(
+            conversationId: String,
+            messageIds: List<String>,
+            currentUserId: String,
+            isGroup: Boolean,
+        ) = Result.success(Unit)
+        override suspend fun clearUnreadCount(conversationId: String, currentUserId: String) = Result.success(Unit)
+        override suspend fun acknowledgePendingDeliveriesForConversation(
+            conversation: Conversation,
+            currentUserId: String,
+        ) = Result.success(0)
+        override suspend fun deleteMessageForMe(conversationId: String, messageId: String, currentUserId: String) =
+            Result.success(Unit)
+        override suspend fun deleteMessageForEveryone(
+            conversationId: String,
+            messageId: String,
+            currentUserId: String,
+            isGroup: Boolean,
+        ) = Result.success(Unit)
+    }
+}

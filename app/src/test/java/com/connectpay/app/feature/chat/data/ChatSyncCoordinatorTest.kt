@@ -134,5 +134,13 @@ class ChatSyncCoordinatorTest {
             ackedConversations += conversation.id
             return Result.success(1)
         }
+        override suspend fun deleteMessageForMe(conversationId: String, messageId: String, currentUserId: String) =
+            Result.success(Unit)
+        override suspend fun deleteMessageForEveryone(
+            conversationId: String,
+            messageId: String,
+            currentUserId: String,
+            isGroup: Boolean,
+        ) = Result.success(Unit)
     }
 }

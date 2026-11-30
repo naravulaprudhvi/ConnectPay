@@ -11,6 +11,12 @@ val Navy100 = Color(0xFFDCE6F4)
 val Navy200 = Color(0xFFB5CAE8)
 val Navy300 = Color(0xFF8FB1DF)
 
+// Brand identity tokens
+val BrandNavyDeep = Color(0xFF0F294A)
+val BrandNavyElevated = Color(0xFF173862)
+val BrandAccentTeal = Color(0xFF2DD4BF)
+val BrandAccentTealDark = Color(0xFF0D9488)
+
 // Secondary Slate-Teal Accent
 val Teal700 = Color(0xFF0F5E63)
 val Teal100 = Color(0xFFD8F0F0)

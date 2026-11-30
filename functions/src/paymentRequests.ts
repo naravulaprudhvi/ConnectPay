@@ -354,6 +354,9 @@ export const payGroupPaymentRequest = onCall(async (request) => {
         throw new HttpsError("not-found", "Payment request not found.");
       }
       const reqData = reqSnap.data()!;
+      if (String(reqData.creatorId ?? "") === payerId) {
+        throw new HttpsError("failed-precondition", "You cannot pay your own payment request.");
+      }
       const expiresAt = reqData.expiresAt as Timestamp;
       if (reqData.status !== "ACTIVE" || isRequestExpired(expiresAt.toMillis(), Date.now())) {
         throw new HttpsError("failed-precondition", "This payment request is no longer active or has expired.");

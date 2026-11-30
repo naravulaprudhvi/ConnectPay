@@ -128,6 +128,9 @@ export async function processChatMessageNotification(
     : [];
 
   const msgData = msgSnap.data() || {};
+  if (msgData.deletedForEveryone === true) {
+    return { conversationId, messageId, expiresAtStamped: false, deliveries: [] };
+  }
   const messageSenderId = typeof msgData.senderId === "string" ? msgData.senderId : "";
   const storedReceiverId = typeof msgData.receiverId === "string" ? msgData.receiverId : "";
 
@@ -220,13 +223,8 @@ export async function processChatMessageNotification(
           unreadCount,
         });
 
-        await ensureInAppNotificationCreated(db, receiverId, built.notificationId, {
-          type: built.type,
-          title: built.title,
-          body: built.body,
-          relatedId: conversationId,
-        });
-
+        // Chat messages are delivered via push & unread chat badges; they are excluded from the
+        // in-app Notifications feed (`users/{uid}/notifications`).
         if (!allowPush) {
           console.info("Chat push skipped by receiver preference", {
             conversationId,

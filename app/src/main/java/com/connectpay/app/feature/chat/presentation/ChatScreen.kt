@@ -4,18 +4,23 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,22 +32,30 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachMoney
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,9 +75,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -88,6 +106,7 @@ import com.connectpay.app.ui.components.UiStateHost
 import com.connectpay.app.ui.components.UserAvatar
 import com.connectpay.app.ui.theme.LocalConnectPayColors
 
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(
     viewModel: ChatViewModel,
@@ -129,6 +148,9 @@ fun ChatScreen(
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
     var previewImageUrl by remember { mutableStateOf<String?>(null) }
     var showGroupInfo by remember { mutableStateOf(false) }
+    var selectedMessageForOptions by remember { mutableStateOf<Message?>(null) }
+    var messageToConfirmDeleteEveryone by remember { mutableStateOf<Message?>(null) }
+    val composerFocusRequester = remember { FocusRequester() }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -177,7 +199,10 @@ fun ChatScreen(
             modifier = Modifier.padding(padding),
         ) { chatData ->
             val listState = rememberLazyListState()
-            LaunchedEffect(chatData.messages.size) {
+            val imeVisible = WindowInsets.isImeVisible
+            val lastMessageId = chatData.messages.lastOrNull()?.id
+
+            LaunchedEffect(chatData.messages.size, lastMessageId, imeVisible) {
                 if (chatData.messages.isNotEmpty()) {
                     listState.animateScrollToItem(chatData.messages.lastIndex)
                 }
@@ -262,6 +287,7 @@ fun ChatScreen(
                                     senderName = senderName,
                                     groupOtherCount = groupOtherCount,
                                     onImageClick = { url -> previewImageUrl = url },
+                                    onLongPress = { selectedMessageForOptions = message },
                                 )
                             }
                         }
@@ -328,6 +354,24 @@ fun ChatScreen(
                     }
                 }
 
+                val submitCurrentDraft = {
+                    val textToSend = draftText
+                    val imageToSend = selectedImageUri
+                    if (textToSend.isNotBlank() || imageToSend != null) {
+                        // Clear only the draft immediately without disabling or unfocusing the input field
+                        // so the keyboard stays open for continuous typing.
+                        draftText = ""
+                        selectedImageUri = null
+                        viewModel.sendMessage(
+                            content = textToSend,
+                            imageUri = imageToSend,
+                            onFailure = {
+                                if (draftText.isEmpty()) draftText = textToSend
+                            },
+                        )
+                    }
+                }
+
                 Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
@@ -341,7 +385,6 @@ fun ChatScreen(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                                 )
                             },
-                            enabled = !chatData.isSending,
                         ) {
                             Icon(Icons.Default.Image, contentDescription = "Attach image")
                         }
@@ -350,21 +393,22 @@ fun ChatScreen(
                             onValueChange = { draftText = it },
                             placeholder = { Text("Message...") },
                             maxLines = 4,
-                            shape = RoundedCornerShape(20.dp),
-                            enabled = !chatData.isSending,
-                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(22.dp),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Send,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onSend = { submitCurrentDraft() },
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(composerFocusRequester),
                         )
                         Spacer(Modifier.width(8.dp))
                         FilledIconButton(
-                            onClick = {
-                                val textToSend = draftText
-                                val imageToSend = selectedImageUri
-                                viewModel.sendMessage(textToSend, imageToSend) {
-                                    draftText = ""
-                                    selectedImageUri = null
-                                }
-                            },
-                            enabled = !chatData.isSending && (draftText.isNotBlank() || selectedImageUri != null),
+                            onClick = submitCurrentDraft,
+                            enabled = draftText.isNotBlank() || selectedImageUri != null,
                             modifier = Modifier.size(48.dp),
                         ) {
                             if (chatData.isSending) {
@@ -381,6 +425,122 @@ fun ChatScreen(
                 }
             }
         }
+    }
+
+    if (selectedMessageForOptions != null && data != null) {
+        val targetMsg = selectedMessageForOptions!!
+        val canDeleteForEveryone = targetMsg.senderId == data.currentUserId && !targetMsg.deletedForEveryone
+        AlertDialog(
+            onDismissRequest = { selectedMessageForOptions = null },
+            title = { Text("Message options") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (targetMsg.content.isNotBlank()) {
+                        Text(
+                            text = targetMsg.content,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                        HorizontalDivider()
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable {
+                                selectedMessageForOptions = null
+                                viewModel.deleteForMe(targetMsg.id)
+                            }
+                            .padding(vertical = 12.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null)
+                        Column {
+                            Text("Delete for me", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Removes this message from your view only.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (canDeleteForEveryone) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable {
+                                    selectedMessageForOptions = null
+                                    messageToConfirmDeleteEveryone = targetMsg
+                                }
+                                .padding(vertical = 12.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                            Column {
+                                Text(
+                                    "Delete for everyone",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                Text(
+                                    "Removes this message for all participants.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedMessageForOptions = null }) {
+                    Text("Close")
+                }
+            },
+        )
+    }
+
+    if (messageToConfirmDeleteEveryone != null) {
+        val targetMsg = messageToConfirmDeleteEveryone!!
+        AlertDialog(
+            onDismissRequest = { messageToConfirmDeleteEveryone = null },
+            title = { Text("Delete message for everyone?") },
+            text = {
+                Text(
+                    "This message will be replaced with \"This message was deleted\" for all participants in this conversation.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    onClick = {
+                        messageToConfirmDeleteEveryone = null
+                        viewModel.deleteForEveryone(targetMsg.id)
+                    },
+                ) {
+                    Text("Delete for everyone")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { messageToConfirmDeleteEveryone = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     if (showGroupInfo && data != null) {
@@ -516,6 +676,7 @@ private fun GroupRequestMiniCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
     message: Message,
@@ -524,6 +685,7 @@ private fun MessageBubble(
     senderName: String?,
     groupOtherCount: Int,
     onImageClick: (String) -> Unit,
+    onLongPress: () -> Unit,
 ) {
     val semantic = LocalConnectPayColors.current
     val containerColor = if (isMine) semantic.sentBubble else semantic.receivedBubble
@@ -544,7 +706,13 @@ private fun MessageBubble(
             contentColor = contentColor,
             shape = shape,
             tonalElevation = if (isMine) 0.dp else 1.dp,
-            modifier = Modifier.widthIn(max = 290.dp),
+            modifier = Modifier
+                .widthIn(max = 290.dp)
+                .clip(shape)
+                .combinedClickable(
+                    onClick = {},
+                    onLongClick = onLongPress,
+                ),
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -557,23 +725,42 @@ private fun MessageBubble(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                if (!message.imageUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = message.imageUrl,
-                        contentDescription = "Shared photo",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 120.dp, max = 220.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onImageClick(message.imageUrl) },
-                    )
-                }
-                if (message.content.isNotBlank()) {
-                    Text(
-                        text = message.content,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                if (message.deletedForEveryone) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Block,
+                            contentDescription = null,
+                            tint = contentColor.copy(alpha = 0.72f),
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = Message.DELETED_FOR_EVERYONE_PLACEHOLDER,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+                            color = contentColor.copy(alpha = 0.78f),
+                        )
+                    }
+                } else {
+                    if (!message.imageUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = message.imageUrl,
+                            contentDescription = "Shared photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp, max = 220.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onImageClick(message.imageUrl) },
+                        )
+                    }
+                    if (message.content.isNotBlank()) {
+                        Text(
+                            text = message.content,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                 }
                 Row(
                     modifier = Modifier.align(Alignment.End),
@@ -585,7 +772,7 @@ private fun MessageBubble(
                         style = MaterialTheme.typography.labelSmall,
                         color = contentColor.copy(alpha = 0.75f),
                     )
-                    if (isMine) {
+                    if (isMine && !message.deletedForEveryone) {
                         if (isGroup) {
                             val readByOthers = message.readBy.keys.count { it != message.senderId }
                             val deliveredByOthers = message.deliveredBy.keys.count { it != message.senderId }

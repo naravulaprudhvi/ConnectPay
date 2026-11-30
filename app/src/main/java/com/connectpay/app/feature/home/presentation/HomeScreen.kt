@@ -38,7 +38,9 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +49,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -71,13 +75,14 @@ import com.connectpay.app.core.common.UiState
 import com.connectpay.app.feature.chat.domain.model.ConversationType
 import com.connectpay.app.feature.home.domain.model.HomeDashboard
 import com.connectpay.app.feature.notifications.data.BatteryOptimizationHelper
-import com.connectpay.app.ui.components.ConnectPayTopBar
+import com.connectpay.app.ui.components.ConnectPayWordmark
 import com.connectpay.app.ui.components.SectionHeader
 import com.connectpay.app.ui.components.TransactionRow
 import com.connectpay.app.ui.components.UiStateHost
 import com.connectpay.app.ui.components.UserAvatar
 import com.connectpay.app.ui.components.WalletBalanceCard
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
@@ -96,25 +101,31 @@ fun HomeScreen(
     Scaffold(
         modifier = modifier,
         topBar = {
-            ConnectPayTopBar(
-                title = "ConnectPay",
-                actions = {
-                    IconButton(onClick = onOpenScanPay) {
-                        Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan & Pay")
-                    }
-                    IconButton(onClick = onOpenNotifications) {
-                        BadgedBox(
-                            badge = {
-                                if (unreadCount > 0) {
-                                    Badge { Text(unreadCount.coerceAtMost(99).toString()) }
-                                }
-                            },
-                        ) {
-                            Icon(Icons.Default.Notifications, contentDescription = "Notifications")
+            Column {
+                TopAppBar(
+                    title = { ConnectPayWordmark(logoSize = 30.dp) },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                    actions = {
+                        IconButton(onClick = onOpenScanPay) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan & Pay")
                         }
-                    }
-                },
-            )
+                        IconButton(onClick = onOpenNotifications) {
+                            BadgedBox(
+                                badge = {
+                                    if (unreadCount > 0) {
+                                        Badge { Text(unreadCount.coerceAtMost(99).toString()) }
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Default.Notifications, contentDescription = "Notifications")
+                            }
+                        }
+                    },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            }
         },
     ) { padding ->
         UiStateHost(

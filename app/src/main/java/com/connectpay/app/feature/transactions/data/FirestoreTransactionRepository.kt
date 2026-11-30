@@ -40,6 +40,8 @@ class FirestoreTransactionRepository(private val firebase: FirebaseProvider) : T
                         val type = runCatching { TransactionType.valueOf(rawType) }
                             .getOrDefault(TransactionType.P2P_TRANSFER)
                         val createdAt = doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L
+                        val isTestTx = doc.getBoolean("isTestTransaction")
+                            ?: (type == TransactionType.DEMO_CREDIT)
                         WalletTransaction(
                             id = doc.id,
                             senderId = senderId,
@@ -50,6 +52,8 @@ class FirestoreTransactionRepository(private val firebase: FirebaseProvider) : T
                             type = type,
                             description = doc.getString("description"),
                             requestId = doc.getString("requestId"),
+                            collectionId = doc.getString("collectionId"),
+                            isTestTransaction = isTestTx,
                         )
                     }.sortedByDescending { it.createdAtMillis }
                     trySend(list)

@@ -31,9 +31,12 @@ class FirestoreNotificationRepository(private val firebase: FirebaseProvider) : 
                         return@addSnapshotListener
                     }
                     val list = snapshot?.documents.orEmpty().mapNotNull { doc ->
-                        val typeStr = doc.getString("type")?.uppercase(Locale.US) ?: "NEW_MESSAGE"
-                        val type = runCatching { NotificationType.valueOf(typeStr) }
-                            .getOrDefault(NotificationType.NEW_MESSAGE)
+                        val typeStr = doc.getString("type")?.uppercase(Locale.US) ?: return@mapNotNull null
+                        val type = runCatching { NotificationType.valueOf(typeStr) }.getOrNull()
+                            ?: return@mapNotNull null
+                        if (!isFeedEligibleType(type)) {
+                            return@mapNotNull null
+                        }
                         AppNotification(
                             id = doc.id,
                             type = type,
@@ -78,5 +81,11 @@ class FirestoreNotificationRepository(private val firebase: FirebaseProvider) : 
             batch.commit().await()
         }
         Unit
+    }
+
+    companion object {
+        // Chat messages belong in conversations/unread badges, never in the Notifications page feed.
+        internal fun isFeedEligibleType(type: NotificationType): Boolean =
+            type != NotificationType.NEW_MESSAGE && type != NotificationType.GROUP_MESSAGE
     }
 }

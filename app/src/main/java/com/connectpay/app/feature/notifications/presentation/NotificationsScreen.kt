@@ -197,7 +197,7 @@ fun NotificationsScreen(
                 if (list.isEmpty()) {
                     EmptyState(
                         title = "You're all caught up",
-                        message = "Message alerts, group requests, and payment confirmations will appear here.",
+                        message = "Payment confirmations, group payment requests, and account updates appear here. Chat messages stay organized in Chats.",
                         icon = Icons.Default.Notifications,
                         actionLabel = "Run notification check",
                         onAction = { diagRefreshTrigger++; showDiagnostics = true },

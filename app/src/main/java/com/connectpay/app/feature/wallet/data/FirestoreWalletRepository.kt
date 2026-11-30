@@ -4,6 +4,7 @@ import com.connectpay.app.core.common.suspendRunCatching
 import com.connectpay.app.core.firebase.FirebaseProvider
 import com.connectpay.app.core.firebase.FirestorePaths
 import com.connectpay.app.core.firebase.FunctionNames
+import com.connectpay.app.core.network.ConnectPayApiClient
 import com.connectpay.app.feature.wallet.domain.WalletRepository
 import com.connectpay.app.feature.wallet.domain.model.Wallet
 import kotlinx.coroutines.channels.awaitClose
@@ -11,8 +12,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.tasks.await
+import org.json.JSONObject
 
-class FirestoreWalletRepository(private val firebase: FirebaseProvider) : WalletRepository {
+class FirestoreWalletRepository(
+    private val firebase: FirebaseProvider,
+    private val apiClient: ConnectPayApiClient? = null,
+) : WalletRepository {
 
     override fun observeWallet(userId: String): Flow<Wallet?> {
         if (!firebase.isConfigured) return flowOf(null)
@@ -32,6 +37,7 @@ class FirestoreWalletRepository(private val firebase: FirebaseProvider) : Wallet
                         val currency = snapshot.getString("currencyCode") ?: "INR"
                         val credited = snapshot.getBoolean("initialDemoCredited") ?: false
                         val recovery = snapshot.getBoolean("recoveryNeeded") ?: false
+                        val demoMode = snapshot.getBoolean("demoMode") ?: true
                         trySend(
                             Wallet(
                                 userId = userId,
@@ -39,6 +45,7 @@ class FirestoreWalletRepository(private val firebase: FirebaseProvider) : Wallet
                                 currencyCode = currency,
                                 initialDemoCredited = credited,
                                 recoveryNeeded = recovery,
+                                demoMode = demoMode,
                             ),
                         )
                     }
@@ -49,6 +56,10 @@ class FirestoreWalletRepository(private val firebase: FirebaseProvider) : Wallet
 
     override suspend fun ensureWallet(): Result<Unit> = suspendRunCatching {
         if (!firebase.isConfigured) return@suspendRunCatching Unit
+        if (apiClient?.isConfigured == true) {
+            apiClient.postJson("/api/wallet/ensure", JSONObject())
+            return@suspendRunCatching Unit
+        }
         firebase.functions
             .getHttpsCallable(FunctionNames.ENSURE_WALLET)
             .call()
@@ -60,12 +71,39 @@ class FirestoreWalletRepository(private val firebase: FirebaseProvider) : Wallet
         receiverId: String,
         amountMinor: Long,
         idempotencyKey: String,
+    ): Result<String> = transfer(
+        receiverId = receiverId,
+        amountMinor = amountMinor,
+        idempotencyKey = idempotencyKey,
+        description = "Direct wallet transfer",
+    )
+
+    override suspend fun transfer(
+        receiverId: String,
+        amountMinor: Long,
+        idempotencyKey: String,
+        description: String,
     ): Result<String> = suspendRunCatching {
         check(firebase.isConfigured) { "Firebase is not configured." }
+        if (apiClient?.isConfigured == true) {
+            val res = apiClient.postJson(
+                "/api/wallet/transfer",
+                JSONObject().apply {
+                    put("receiverId", receiverId)
+                    put("amountMinor", amountMinor)
+                    put("idempotencyKey", idempotencyKey)
+                    put("description", description.trim())
+                },
+            )
+            return@suspendRunCatching checkNotNull(res.optString("transactionId").takeIf { it.isNotBlank() }) {
+                "Transfer finished without returning a transactionId."
+            }
+        }
         val payload = hashMapOf(
             "receiverId" to receiverId,
             "amountMinor" to amountMinor,
             "idempotencyKey" to idempotencyKey,
+            "description" to description.trim(),
         )
         val result = firebase.functions
             .getHttpsCallable(FunctionNames.TRANSFER_MONEY)

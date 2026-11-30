@@ -47,4 +47,17 @@ interface ChatRepository {
         conversation: Conversation,
         currentUserId: String,
     ): Result<Int>
+
+    suspend fun deleteMessageForMe(
+        conversationId: String,
+        messageId: String,
+        currentUserId: String,
+    ): Result<Unit>
+
+    suspend fun deleteMessageForEveryone(
+        conversationId: String,
+        messageId: String,
+        currentUserId: String,
+        isGroup: Boolean,
+    ): Result<Unit>
 }

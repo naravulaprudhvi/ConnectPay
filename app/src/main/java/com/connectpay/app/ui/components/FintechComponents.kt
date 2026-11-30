@@ -84,7 +84,7 @@ fun WalletBalanceCard(
     modifier: Modifier = Modifier,
     isInitializing: Boolean = false,
     errorText: String? = null,
-    subtitle: String = "SIMULATED DEMO WALLET · NO REAL MONEY",
+    subtitle: String = "DEMO WALLET — TEST FUNDS",
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val semantic = LocalConnectPayColors.current
@@ -210,7 +210,11 @@ fun TransactionRow(
         TransactionStatus.FAILED -> Triple("Failed", semantic.dangerContainer, semantic.danger)
     }
     val titleText = when {
-        isDemoCredit -> "Initial Demo Credit"
+        isDemoCredit -> transaction.description?.takeIf { it.isNotBlank() } ?: "Demo Wallet Credit"
+        transaction.type == TransactionType.GROUP_COLLECTION_CONTRIBUTION && isOutgoing ->
+            transaction.description?.takeIf { it.isNotBlank() } ?: "Collection payment to $counterpartyName"
+        transaction.type == TransactionType.GROUP_COLLECTION_CONTRIBUTION ->
+            "Collection contribution from $counterpartyName"
         transaction.type == TransactionType.GROUP_REQUEST_PAYMENT && isOutgoing ->
             "Group request paid to $counterpartyName"
         transaction.type == TransactionType.GROUP_REQUEST_PAYMENT ->
@@ -259,10 +263,24 @@ fun TransactionRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val subtitleNote = buildString {
+                    append(DateTimeFormatter.formatRelativeOrShort(transaction.createdAtMillis))
+                    if (!transaction.description.isNullOrBlank() && !isDemoCredit &&
+                        transaction.type != TransactionType.GROUP_COLLECTION_CONTRIBUTION
+                    ) {
+                        append(" · ")
+                        append(transaction.description)
+                    }
+                    if (transaction.isTestTransaction) {
+                        append(" · Test Funds")
+                    }
+                }
                 Text(
-                    text = DateTimeFormatter.formatRelativeOrShort(transaction.createdAtMillis),
+                    text = subtitleNote,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Spacer(Modifier.width(8.dp))

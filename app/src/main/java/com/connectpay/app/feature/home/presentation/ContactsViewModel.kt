@@ -16,17 +16,29 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.Locale
 
 data class ContactsUiData(
     val users: List<UserProfile> = emptyList(),
     val query: String = "",
+    val isSearchingUser: Boolean = false,
+    val exactSearchMatch: UserProfile? = null,
+    val searchNotFound: Boolean = false,
+    val searchError: String? = null,
     val unreadByUserId: Map<String, Int> = emptyMap(),
     val totalUnreadChatMessages: Int = 0,
     val openingChatUserId: String? = null,
     val isCreatingGroup: Boolean = false,
     val actionError: String? = null,
+)
+
+private data class SearchState(
+    val isSearching: Boolean = false,
+    val match: UserProfile? = null,
+    val notFound: Boolean = false,
+    val error: String? = null,
 )
 
 class ContactsViewModel(
@@ -36,6 +48,7 @@ class ContactsViewModel(
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
+    private val searchState = MutableStateFlow(SearchState())
     private val openingUserId = MutableStateFlow<String?>(null)
     private val creatingGroup = MutableStateFlow(false)
     private val actionError = MutableStateFlow<String?>(null)
@@ -44,6 +57,7 @@ class ContactsViewModel(
     val uiState: StateFlow<UiState<ContactsUiData>> = _uiState.asStateFlow()
 
     private var observeJob: Job? = null
+    private var searchJob: Job? = null
 
     init {
         loadUsers()
@@ -53,6 +67,39 @@ class ContactsViewModel(
 
     fun updateQuery(query: String) {
         searchQuery.value = query
+        searchJob?.cancel()
+        searchState.value = SearchState()
+    }
+
+    fun searchExactUser() {
+        val currentUid = authRepository.currentUserId
+        if (!authRepository.isFirebaseConfigured || currentUid == null) {
+            searchState.value = SearchState(error = "Sign in to search ConnectPay users.")
+            return
+        }
+        val clean = searchQuery.value.trim()
+        if (clean.length < 2) {
+            searchState.value = SearchState(error = "Enter an exact username or email address.")
+            return
+        }
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            searchState.value = SearchState(isSearching = true)
+            userRepository.searchUserByExactIdentifier(clean, excludeUid = currentUid).fold(
+                onSuccess = { matched ->
+                    searchState.value = if (matched != null) {
+                        SearchState(match = matched)
+                    } else {
+                        SearchState(notFound = true)
+                    }
+                },
+                onFailure = { err ->
+                    searchState.value = SearchState(
+                        error = err.localizedMessage ?: "User search failed. Please try again.",
+                    )
+                },
+            )
+        }
     }
 
     fun clearActionError() {
@@ -119,24 +166,35 @@ class ContactsViewModel(
             return
         }
         _uiState.value = UiState.Loading
+        val contactsAndConvsFlow = chatRepository.observeConversations(currentUid).map { conversations ->
+            val knownIds = conversations
+                .flatMap { it.participantIds }
+                .filter { it != currentUid && it.isNotBlank() }
+                .toSet()
+            val profiles = userRepository.getUsersByIds(knownIds)
+            val knownUsers = knownIds
+                .mapNotNull { profiles[it] }
+                .map { it.copy(email = "") }
+                .sortedBy { it.username.lowercase(Locale.US) }
+            knownUsers to conversations
+        }
+        val queryAndSearchFlow = combine(searchQuery, searchState) { query, search -> query to search }
+        val actionUiFlow = combine(openingUserId, creatingGroup, actionError) { openingId, isGroupBusy, err ->
+            Triple(openingId, isGroupBusy, err)
+        }
+
         observeJob = viewModelScope.launch {
             combine(
-                combine(
-                    userRepository.observeRegisteredUsers(excludeUid = currentUid),
-                    chatRepository.observeConversations(currentUid),
-                ) { users, conversations -> users to conversations },
-                searchQuery,
-                openingUserId,
-                creatingGroup,
-                actionError,
-            ) { (users, conversations), query, openingId, isGroupBusy, err ->
+                contactsAndConvsFlow,
+                queryAndSearchFlow,
+                actionUiFlow,
+            ) { (users, conversations), (query, search), (openingId, isGroupBusy, err) ->
                 val clean = query.trim().lowercase(Locale.US)
                 val filtered = if (clean.isEmpty()) {
                     users
                 } else {
                     users.filter {
-                        it.username.lowercase(Locale.US).contains(clean) ||
-                            it.email.lowercase(Locale.US).contains(clean)
+                        it.username.lowercase(Locale.US).contains(clean)
                     }
                 }
                 val unreadByUser = mutableMapOf<String, Int>()
@@ -154,6 +212,10 @@ class ContactsViewModel(
                 ContactsUiData(
                     users = filtered,
                     query = query,
+                    isSearchingUser = search.isSearching,
+                    exactSearchMatch = search.match,
+                    searchNotFound = search.notFound,
+                    searchError = search.error,
                     unreadByUserId = unreadByUser,
                     totalUnreadChatMessages = totalUnread,
                     openingChatUserId = openingId,

@@ -1,8 +1,10 @@
+import { getApps } from "firebase-admin/app";
 import { Firestore, Timestamp, getFirestore } from "firebase-admin/firestore";
 import { Messaging, getMessaging } from "firebase-admin/messaging";
 import { DEFAULT_CATCHUP_WINDOW_MS } from "./chatNotificationCore";
 import { NotificationServiceDeps, processChatMessageNotification } from "./chatNotificationService";
 import { processPaymentRequestNotification, processTransactionNotification } from "./paymentNotificationService";
+import { ensureWalletServer } from "./walletService";
 
 export interface FirestoreListenersStatus {
   active: boolean;
@@ -12,23 +14,33 @@ export interface FirestoreListenersStatus {
 
 export interface FirestoreListenersController {
   getStatus: () => FirestoreListenersStatus;
-  runCatchUp: () => Promise<{ messagesChecked: number; transactionsChecked: number; paymentRequestsChecked: number }>;
+  runCatchUp: () => Promise<{
+    messagesChecked: number;
+    transactionsChecked: number;
+    paymentRequestsChecked: number;
+    walletsChecked: number;
+  }>;
   stop: () => void;
 }
 
 /**
- * Starts Firestore-driven push delivery (real-time onSnapshot listeners + startup catch-up)
- * so notifications do not depend on the sender's Android device staying open or reaching Render.
+ * Starts Firestore-driven push delivery and wallet provisioning (real-time onSnapshot listeners
+ * + startup catch-up) so notifications and demo wallet initialization do not depend exclusively
+ * on direct client HTTP calls reaching Render.
  */
 export function startFirestorePushListeners(options?: {
   db?: Firestore;
   messaging?: Messaging;
   catchUpWindowMs?: number;
+  ensureUserWallet?: (uid: string) => Promise<unknown>;
 }): FirestoreListenersController {
   const db = options?.db ?? getFirestore();
   const messaging = options?.messaging ?? getMessaging();
   const catchUpWindowMs = options?.catchUpWindowMs ?? DEFAULT_CATCHUP_WINDOW_MS;
   const serviceDeps: NotificationServiceDeps = { db, messaging };
+  const ensureUserWallet =
+    options?.ensureUserWallet ??
+    (getApps().length > 0 ? (uid: string) => ensureWalletServer(uid, { db }) : undefined);
 
   const status: FirestoreListenersStatus = {
     active: false,
@@ -36,8 +48,14 @@ export function startFirestorePushListeners(options?: {
     lastError: null,
   };
 
-  let catchUpInFlight: Promise<{ messagesChecked: number; transactionsChecked: number; paymentRequestsChecked: number }> | null = null;
+  let catchUpInFlight: Promise<{
+    messagesChecked: number;
+    transactionsChecked: number;
+    paymentRequestsChecked: number;
+    walletsChecked: number;
+  }> | null = null;
   const recentMessagesPerConversation = 20;
+  const inFlightWalletUids = new Set<string>();
 
   async function processConversationMessages(convDoc: FirebaseFirestore.QueryDocumentSnapshot | FirebaseFirestore.DocumentSnapshot): Promise<number> {
     const messagesSnap = await convDoc.ref
@@ -71,7 +89,30 @@ export function startFirestorePushListeners(options?: {
     return checked;
   }
 
-  async function runCatchUp(): Promise<{ messagesChecked: number; transactionsChecked: number; paymentRequestsChecked: number }> {
+  async function provisionUserWalletSafe(uid: string): Promise<boolean> {
+    if (!ensureUserWallet || !uid || inFlightWalletUids.has(uid)) return false;
+    inFlightWalletUids.add(uid);
+    try {
+      const walletSnap = await db.collection("wallets").doc(uid).get().catch(() => null);
+      if (walletSnap?.exists) return false;
+      await ensureUserWallet(uid).catch((err) => {
+        console.warn("Automatic wallet provisioning skipped/failed cleanly", {
+          uid,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+      return true;
+    } finally {
+      inFlightWalletUids.delete(uid);
+    }
+  }
+
+  async function runCatchUp(): Promise<{
+    messagesChecked: number;
+    transactionsChecked: number;
+    paymentRequestsChecked: number;
+    walletsChecked: number;
+  }> {
     if (catchUpInFlight) {
       return catchUpInFlight;
     }
@@ -81,13 +122,25 @@ export function startFirestorePushListeners(options?: {
       let messagesChecked = 0;
       let transactionsChecked = 0;
       let paymentRequestsChecked = 0;
+      let walletsChecked = 0;
 
       try {
-        const [convSnap, txSnap, reqSnap] = await Promise.all([
+        const [convSnap, txSnap, reqSnap, usersSnap] = await Promise.all([
           db.collection("conversations").where("updatedAt", ">=", since).get(),
           db.collection("transactions").where("createdAt", ">=", since).get(),
           db.collection("paymentRequests").where("createdAt", ">=", since).get(),
+          ensureUserWallet
+            ? db.collection("users").where("createdAt", ">=", since).get()
+            : Promise.resolve(null),
         ]);
+
+        if (usersSnap) {
+          for (const userDoc of usersSnap.docs) {
+            if (await provisionUserWalletSafe(userDoc.id)) {
+              walletsChecked += 1;
+            }
+          }
+        }
 
         for (const convDoc of convSnap.docs) {
           messagesChecked += await processConversationMessages(convDoc);
@@ -125,6 +178,7 @@ export function startFirestorePushListeners(options?: {
           messagesChecked,
           transactionsChecked,
           paymentRequestsChecked,
+          walletsChecked,
         });
       } catch (err) {
         status.lastError = err instanceof Error ? err.message : String(err);
@@ -133,7 +187,7 @@ export function startFirestorePushListeners(options?: {
         catchUpInFlight = null;
       }
 
-      return { messagesChecked, transactionsChecked, paymentRequestsChecked };
+      return { messagesChecked, transactionsChecked, paymentRequestsChecked, walletsChecked };
     })();
 
     return catchUpInFlight;
@@ -211,6 +265,29 @@ export function startFirestorePushListeners(options?: {
       }
     );
 
+  const unsubUsers = ensureUserWallet
+    ? db
+        .collection("users")
+        .where("createdAt", ">=", listenerSince)
+        .onSnapshot(
+          (snapshot) => {
+            status.active = true;
+            for (const change of snapshot.docChanges()) {
+              if (change.type === "removed") continue;
+              void provisionUserWalletSafe(change.doc.id).catch((err) => {
+                console.warn("User signup wallet listener failed cleanly", {
+                  uid: change.doc.id,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              });
+            }
+          },
+          (err) => {
+            console.warn("Users Firestore listener error", { error: err.message });
+          }
+        )
+    : () => {};
+
   status.active = true;
   void runCatchUp();
 
@@ -221,6 +298,7 @@ export function startFirestorePushListeners(options?: {
       unsubConversations();
       unsubTransactions();
       unsubPaymentRequests();
+      unsubUsers();
       status.active = false;
     },
   };

@@ -154,8 +154,10 @@ class HomeViewModel(
     private fun friendlyWalletInitError(e: Throwable): String {
         val raw = e.message ?: e.localizedMessage ?: ""
         return when {
-            raw.contains("NOT_FOUND", ignoreCase = true) || raw.contains("404", ignoreCase = true) ->
-                "Wallet initialization Cloud Function is not deployed yet on Firebase."
+            raw.contains("NOT_FOUND", ignoreCase = true) ||
+                raw.contains("404", ignoreCase = true) ||
+                raw.contains("not configured", ignoreCase = true) ->
+                "Wallet initialization backend is unreachable. Verify NOTIFICATION_BACKEND_URL or Firebase Cloud Functions deployment."
             else -> e.localizedMessage ?: "Failed to initialize demo wallet."
         }
     }

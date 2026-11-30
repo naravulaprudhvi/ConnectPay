@@ -36,6 +36,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -125,8 +126,86 @@ fun ContactsScreen(
                     imeAction = ImeAction.Search,
                     onImeAction = viewModel::searchExactUser,
                     errorText = data.searchError,
-                    modifier = Modifier.padding(top = 10.dp, bottom = 10.dp),
+                    modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
                 )
+
+                if (data.query.trim().length >= 2) {
+                    Button(
+                        onClick = viewModel::searchExactUser,
+                        enabled = !data.isSearchingUser,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp),
+                    ) {
+                        if (data.isSearchingUser) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Searching...")
+                        } else {
+                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Find User")
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.size(4.dp))
+                }
+
+                if (data.isSearchingUser) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Searching registered ConnectPay users...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+
+                data.searchError?.let { searchErr ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = searchErr,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = viewModel::searchExactUser) {
+                                Text("Retry")
+                            }
+                        }
+                    }
+                }
 
                 data.exactSearchMatch?.let { matchedUser ->
                     Card(
@@ -156,7 +235,7 @@ fun ContactsScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "Exact match · Tap to view profile",
+                                    text = "ConnectPay Member · Public profile",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
@@ -165,6 +244,20 @@ fun ContactsScreen(
                                 onClick = { selectedProfileUser = matchedUser },
                             ) {
                                 Text("Profile")
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            FilledTonalIconButton(
+                                onClick = { viewModel.openChatWith(matchedUser, onOpenChat) },
+                                enabled = data.openingChatUserId != matchedUser.uid,
+                            ) {
+                                if (data.openingChatUserId == matchedUser.uid) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.Chat,
+                                        contentDescription = "Start conversation with ${matchedUser.username}",
+                                    )
+                                }
                             }
                         }
                     }
@@ -256,7 +349,7 @@ fun ContactsScreen(
                         style = MaterialTheme.typography.titleLarge,
                     )
                     Text(
-                        text = "ConnectPay Member · Private profile",
+                        text = "ConnectPay Member · Public profile",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

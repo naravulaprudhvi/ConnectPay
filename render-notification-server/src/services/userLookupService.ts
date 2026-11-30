@@ -1,3 +1,5 @@
+import { getApps } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
 import { FieldValue, Firestore, getFirestore } from "firebase-admin/firestore";
 import { HttpError } from "./chatNotificationCore";
 
@@ -9,10 +11,31 @@ export interface PublicProfileDto {
   photoUrl: string | null;
 }
 
+export interface LookupUserResult {
+  found: boolean;
+  isSelf?: boolean;
+  profile: PublicProfileDto | null;
+}
+
+export interface UserLookupDeps {
+  db?: Firestore;
+  getUserByEmail?: (email: string) => Promise<{ uid: string; displayName?: string | null } | null>;
+}
+
+async function resolveAuthUserByEmail(email: string): Promise<{ uid: string; displayName?: string | null } | null> {
+  if (getApps().length === 0) return null;
+  try {
+    const record = await getAuth().getUserByEmail(email);
+    return { uid: record.uid, displayName: record.displayName };
+  } catch {
+    return null;
+  }
+}
+
 export async function lookupUserByExactIdentifierServer(
   params: { authenticatedUid: string; query: unknown },
-  deps?: { db?: Firestore }
-): Promise<{ found: boolean; profile: PublicProfileDto | null }> {
+  deps?: UserLookupDeps
+): Promise<LookupUserResult> {
   if (!params.authenticatedUid) {
     throw new HttpError(401, "Authentication is required.");
   }
@@ -25,36 +48,73 @@ export async function lookupUserByExactIdentifierServer(
   const db = deps?.db ?? getFirestore();
   const usersCol = db.collection("users");
 
-  let snap;
+  let targetUid: string | null = null;
+  let username: string | undefined;
+  let photoUrl: string | null = null;
+
   if (normalized.includes("@")) {
-    snap = await usersCol.where("email", "==", normalized).limit(1).get();
+    let snap = await usersCol.where("email", "==", normalized).limit(1).get();
+    if (snap.empty && trimmed !== normalized) {
+      snap = await usersCol.where("email", "==", trimmed).limit(1).get();
+    }
+    const doc = snap.docs[0];
+    if (doc && doc.exists) {
+      targetUid = doc.id;
+      username = (doc.get("username") as string | undefined)?.trim();
+      photoUrl = (doc.get("photoUrl") as string | undefined) || null;
+    } else {
+      const lookupAuth = deps?.getUserByEmail ?? resolveAuthUserByEmail;
+      const authUser = await lookupAuth(normalized);
+      if (authUser) {
+        targetUid = authUser.uid;
+        const userDoc = await usersCol.doc(authUser.uid).get();
+        if (userDoc.exists) {
+          username = (userDoc.get("username") as string | undefined)?.trim();
+          photoUrl = (userDoc.get("photoUrl") as string | undefined) || null;
+        } else {
+          const pubDoc = await db.collection("publicProfiles").doc(authUser.uid).get();
+          username =
+            (pubDoc.get("username") as string | undefined)?.trim() ||
+            authUser.displayName?.trim() ||
+            normalized.split("@")[0];
+          photoUrl = (pubDoc.get("photoUrl") as string | undefined) || null;
+        }
+      }
+    }
   } else {
-    snap = await usersCol.where("usernameLower", "==", normalized).limit(1).get();
+    let snap = await usersCol.where("usernameLower", "==", normalized).limit(1).get();
     if (snap.empty) {
       snap = await usersCol.where("username", "==", trimmed).limit(1).get();
     }
+    const doc = snap.docs[0];
+    if (doc && doc.exists) {
+      targetUid = doc.id;
+      username = (doc.get("username") as string | undefined)?.trim();
+      photoUrl = (doc.get("photoUrl") as string | undefined) || null;
+    }
   }
 
-  const doc = snap.docs[0];
-  if (!doc || !doc.exists || doc.id === params.authenticatedUid) {
+  if (!targetUid) {
     return { found: false, profile: null };
+  }
+  if (targetUid === params.authenticatedUid) {
+    return { found: false, isSelf: true, profile: null };
   }
 
-  const username = (doc.get("username") as string | undefined)?.trim();
-  if (!username) {
+  const resolvedUsername = username?.trim();
+  if (!resolvedUsername) {
     return { found: false, profile: null };
   }
-  const photoUrl = (doc.get("photoUrl") as string | undefined) || null;
 
   // Ensure separate publicProfiles/{uid} record stays populated for direct UID reads.
   await db
     .collection("publicProfiles")
-    .doc(doc.id)
+    .doc(targetUid)
     .set(
       {
-        uid: doc.id,
-        username,
-        usernameLower: username.toLowerCase(),
+        uid: targetUid,
+        username: resolvedUsername,
+        usernameLower: resolvedUsername.toLowerCase(),
         photoUrl,
         updatedAt: FieldValue.serverTimestamp(),
       },
@@ -65,8 +125,8 @@ export async function lookupUserByExactIdentifierServer(
   return {
     found: true,
     profile: {
-      uid: doc.id,
-      username,
+      uid: targetUid,
+      username: resolvedUsername,
       photoUrl,
     },
   };

@@ -95,10 +95,23 @@ class ContactsViewModel(
                 },
                 onFailure = { err ->
                     searchState.value = SearchState(
-                        error = err.localizedMessage ?: "User search failed. Please try again.",
+                        error = friendlySearchError(err),
                     )
                 },
             )
+        }
+    }
+
+    private fun friendlySearchError(err: Throwable): String {
+        val raw = err.message ?: err.localizedMessage ?: ""
+        return when {
+            raw.contains("NOT_FOUND", ignoreCase = true) ||
+                raw.contains("404", ignoreCase = true) ||
+                raw.contains("not configured", ignoreCase = true) ->
+                "User search backend is unavailable. Configure NOTIFICATION_BACKEND_URL or deploy Cloud Functions."
+            raw.contains("429", ignoreCase = true) || raw.contains("wait a minute", ignoreCase = true) ->
+                "Too many search attempts. Please wait a minute and try again."
+            else -> err.localizedMessage ?: "User search failed. Please try again."
         }
     }
 

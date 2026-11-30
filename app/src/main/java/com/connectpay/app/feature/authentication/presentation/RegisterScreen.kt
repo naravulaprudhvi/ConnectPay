@@ -54,7 +54,7 @@ fun RegisterScreen(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
         ) {
             Text(
-                text = "New accounts receive ₹5,000.00 simulated demo starting balance.",
+                text = "New accounts receive ${MoneyFormatter.format(BuildConfig.DEMO_STARTING_BALANCE_MINOR)} simulated demo starting balance.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.padding(12.dp),

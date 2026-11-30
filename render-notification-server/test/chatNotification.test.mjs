@@ -1101,3 +1101,43 @@ test("processChatMessageNotification skips deletedForEveryone messages without d
   assert.equal(result.expiresAtStamped, false);
   assert.equal(sendCount, 0);
 });
+
+test("startFirestorePushListeners auto-provisions ₹10,000 demo wallet idempotently for newly created users", async () => {
+  const recentTs = Timestamp.fromMillis(Date.now() - 10_000);
+  const { store, db } = createMockFirebase({
+    "users/new_user_1": { username: "NewUser1", createdAt: recentTs },
+  });
+  const messaging = {
+    async sendEachForMulticast() {
+      return { successCount: 0, failureCount: 0, responses: [] };
+    },
+  };
+
+  let ensureCalls = 0;
+  const controller = startFirestorePushListeners({
+    db,
+    messaging,
+    ensureUserWallet: async (uid) => {
+      ensureCalls += 1;
+      store.set(`wallets/${uid}`, {
+        userId: uid,
+        balanceMinor: 1_000_000,
+        currencyCode: "INR",
+        initialDemoCredited: true,
+        demoMode: true,
+      });
+    },
+  });
+
+  try {
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(ensureCalls, 1);
+    assert.equal(store.get("wallets/new_user_1").balanceMinor, 1_000_000);
+
+    // Subsequent catch-up must see wallet exists and skip redundant provisioning.
+    await controller.runCatchUp();
+    assert.equal(ensureCalls, 1);
+  } finally {
+    controller.stop();
+  }
+});

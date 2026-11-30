@@ -535,3 +535,81 @@ test("security audit: blocks unsigned/tampered QRs, missing QR_SIGNING_SECRET, p
     /private to invited members only/
   );
 });
+
+test("welcome demo credit grants ₹10,000 cleanly across real-world Auth dates when NEW_ACCOUNT_CUTOFF_ISO is unset, and enforces cutoff when set", async () => {
+  const savedCutoff = process.env.NEW_ACCOUNT_CUTOFF_ISO;
+  delete process.env.NEW_ACCOUNT_CUTOFF_ISO;
+
+  try {
+    const { store, db } = createWalletTestDb({
+      "users/new_real_user": { username: "RealUser" },
+    });
+    const realWorldUtc = Date.parse("2026-04-15T10:00:00.000Z");
+
+    const granted = await ensureWalletServer("new_real_user", {
+      db,
+      getUserCreationMillis: async () => realWorldUtc,
+    });
+    assert.equal(granted.credited, true);
+    assert.equal(granted.recoveryNeeded, false);
+    assert.equal(granted.balanceMinor, 1_000_000);
+    assert.equal(store.get("transactions/demo_credit_new_real_user").description, "Demo Wallet Credit");
+
+    // Repeated login / reinstall never credits again.
+    const repeat = await ensureWalletServer("new_real_user", {
+      db,
+      getUserCreationMillis: async () => realWorldUtc,
+    });
+    assert.equal(repeat.credited, false);
+    assert.equal(store.get("wallets/new_real_user").balanceMinor, 1_000_000);
+
+    // Explicit cutoff still protects pre-reset accounts cleanly.
+    process.env.NEW_ACCOUNT_CUTOFF_ISO = "2026-11-29T09:00:00.000Z";
+    const { store: store2, db: db2 } = createWalletTestDb({
+      "users/legacy": { username: "Legacy" },
+    });
+    const preReset = await ensureWalletServer("legacy", {
+      db: db2,
+      getUserCreationMillis: async () => realWorldUtc,
+    });
+    assert.equal(preReset.credited, false);
+    assert.equal(preReset.recoveryNeeded, true);
+    assert.equal(preReset.balanceMinor, 0);
+    assert.equal(store2.get("wallets/legacy").balanceMinor, 0);
+  } finally {
+    if (savedCutoff === undefined) {
+      delete process.env.NEW_ACCOUNT_CUTOFF_ISO;
+    } else {
+      process.env.NEW_ACCOUNT_CUTOFF_ISO = savedCutoff;
+    }
+  }
+});
+
+test("lookupUserByExactIdentifierServer handles self-lookup and Auth email fallback without leaking email", async () => {
+  const { store, db } = createWalletTestDb({
+    "users/alice": { username: "Alice", usernameLower: "alice", email: "alice@example.com" },
+    "users/bob": { username: "Bob", usernameLower: "bob" },
+  });
+
+  const selfLookup = await lookupUserByExactIdentifierServer(
+    { authenticatedUid: "alice", query: "Alice" },
+    { db }
+  );
+  assert.equal(selfLookup.found, false);
+  assert.equal(selfLookup.isSelf, true);
+  assert.equal(selfLookup.profile, null);
+
+  const authFallbackLookup = await lookupUserByExactIdentifierServer(
+    { authenticatedUid: "alice", query: "Bob@Example.com" },
+    {
+      db,
+      getUserByEmail: async (email) =>
+        email === "bob@example.com" ? { uid: "bob", displayName: "Bob" } : null,
+    }
+  );
+  assert.equal(authFallbackLookup.found, true);
+  assert.equal(authFallbackLookup.profile?.uid, "bob");
+  assert.equal(authFallbackLookup.profile?.username, "Bob");
+  assert.equal("email" in (authFallbackLookup.profile || {}), false);
+  assert.equal(store.get("publicProfiles/bob").username, "Bob");
+});

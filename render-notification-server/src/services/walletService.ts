@@ -60,15 +60,17 @@ export async function ensureWalletServer(
   } catch {
     throw new HttpError(503, "Unable to verify account creation timestamp cleanly. Please retry.");
   }
-  const envCutoff = process.env.NEW_ACCOUNT_CUTOFF_ISO?.trim() || DEFAULT_NEW_ACCOUNT_CUTOFF_ISO;
-  const parsedCutoff = Date.parse(envCutoff);
-  const cutoffMillis = Number.isFinite(parsedCutoff)
-    ? parsedCutoff
-    : Date.parse(DEFAULT_NEW_ACCOUNT_CUTOFF_ISO);
+  const rawCutoff = process.env.NEW_ACCOUNT_CUTOFF_ISO?.trim() || "";
+  const parsedCutoff = rawCutoff ? Date.parse(rawCutoff) : 0;
+  const cutoffMillis = rawCutoff && Number.isFinite(parsedCutoff) ? parsedCutoff : 0;
 
   const demoEnabled = isDemoModeEnabled();
   const startingBalance = getDemoStartingBalanceMinor();
-  const eligible = demoEnabled && isEligibleForWelcomeCredit(creationMillis, cutoffMillis);
+  const eligible =
+    demoEnabled &&
+    (cutoffMillis > 0
+      ? isEligibleForWelcomeCredit(creationMillis, cutoffMillis)
+      : creationMillis !== null && Number.isFinite(creationMillis));
   const creditTxRef = db.collection("transactions").doc(`demo_credit_${uid}`);
 
   return db.runTransaction(async (tx) => {

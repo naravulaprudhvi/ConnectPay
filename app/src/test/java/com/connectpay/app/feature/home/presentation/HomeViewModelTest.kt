@@ -26,6 +26,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -65,6 +66,52 @@ class HomeViewModelTest {
             val data = (state as UiState.Success<HomeDashboard>).data
             assertNull(data.wallet)
             assertNotNull(data.walletInitError)
+            assertTrue(data.walletInitError!!.contains("NOTIFICATION_BACKEND_URL"))
+        }
+
+    @Test
+    fun `ensureWallet provisions initial 10000 demo wallet exactly once and preserves balance on retry`() =
+        runTest {
+            val walletFlow = MutableStateFlow<Wallet?>(null)
+            var ensureCalls = 0
+            val walletRepo = object : WalletRepository {
+                override fun observeWallet(userId: String) = walletFlow
+                override suspend fun ensureWallet(): Result<Unit> {
+                    ensureCalls += 1
+                    if (walletFlow.value == null) {
+                        walletFlow.value = Wallet(
+                            userId = "alice",
+                            balanceMinor = 1_000_000L,
+                            currencyCode = "INR",
+                            initialDemoCredited = true,
+                            demoMode = true,
+                        )
+                    }
+                    return Result.success(Unit)
+                }
+                override suspend fun transfer(receiverId: String, amountMinor: Long, idempotencyKey: String) =
+                    Result.success("tx1")
+            }
+
+            val vm = HomeViewModel(
+                authRepository = FakeAuthRepo("alice"),
+                userRepository = FakeUserRepo(),
+                chatRepository = FakeChatRepo(),
+                walletRepository = walletRepo,
+                transactionRepository = FakeTxRepo(),
+                notificationRepository = FakeNotifRepo(),
+            )
+            advanceUntilIdle()
+
+            val firstData = (vm.uiState.value as UiState.Success<HomeDashboard>).data
+            assertEquals(1_000_000L, firstData.wallet?.balanceMinor)
+            assertNull(firstData.walletInitError)
+
+            vm.retryWalletInitialization()
+            advanceUntilIdle()
+            val retryData = (vm.uiState.value as UiState.Success<HomeDashboard>).data
+            assertEquals(1_000_000L, retryData.wallet?.balanceMinor)
+            assertEquals(2, ensureCalls)
         }
 
     private class FakeAuthRepo(override val currentUserId: String?) : AuthRepository {

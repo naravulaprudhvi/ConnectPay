@@ -1,3 +1,4 @@
+import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 
@@ -27,35 +28,71 @@ export const lookupUserByIdentifier = onCall(async (request) => {
 
   const db = getFirestore();
   const usersCol = db.collection("users");
-  let snap;
+  let targetUid: string | null = null;
+  let username: string | undefined;
+  let photoUrl: string | null = null;
+
   if (normalized.includes("@")) {
-    snap = await usersCol.where("email", "==", normalized).limit(1).get();
+    let snap = await usersCol.where("email", "==", normalized).limit(1).get();
+    if (snap.empty && trimmed !== normalized) {
+      snap = await usersCol.where("email", "==", trimmed).limit(1).get();
+    }
+    const doc = snap.docs[0];
+    if (doc && doc.exists) {
+      targetUid = doc.id;
+      username = (doc.get("username") as string | undefined)?.trim();
+      photoUrl = (doc.get("photoUrl") as string | undefined) || null;
+    } else {
+      const authUser = await getAuth().getUserByEmail(normalized).catch(() => null);
+      if (authUser) {
+        targetUid = authUser.uid;
+        const userDoc = await usersCol.doc(authUser.uid).get();
+        if (userDoc.exists) {
+          username = (userDoc.get("username") as string | undefined)?.trim();
+          photoUrl = (userDoc.get("photoUrl") as string | undefined) || null;
+        } else {
+          const pubDoc = await db.collection("publicProfiles").doc(authUser.uid).get();
+          username =
+            (pubDoc.get("username") as string | undefined)?.trim() ||
+            authUser.displayName?.trim() ||
+            normalized.split("@")[0];
+          photoUrl = (pubDoc.get("photoUrl") as string | undefined) || null;
+        }
+      }
+    }
   } else {
-    snap = await usersCol.where("usernameLower", "==", normalized).limit(1).get();
+    let snap = await usersCol.where("usernameLower", "==", normalized).limit(1).get();
     if (snap.empty) {
       snap = await usersCol.where("username", "==", trimmed).limit(1).get();
     }
+    const doc = snap.docs[0];
+    if (doc && doc.exists) {
+      targetUid = doc.id;
+      username = (doc.get("username") as string | undefined)?.trim();
+      photoUrl = (doc.get("photoUrl") as string | undefined) || null;
+    }
   }
 
-  const doc = snap.docs[0];
-  if (!doc || !doc.exists || doc.id === callerUid) {
+  if (!targetUid) {
     return { found: false, profile: null };
+  }
+  if (targetUid === callerUid) {
+    return { found: false, isSelf: true, profile: null };
   }
 
-  const username = (doc.get("username") as string | undefined)?.trim();
-  if (!username) {
+  const resolvedUsername = username?.trim();
+  if (!resolvedUsername) {
     return { found: false, profile: null };
   }
-  const photoUrl = (doc.get("photoUrl") as string | undefined) || null;
 
   await db
     .collection("publicProfiles")
-    .doc(doc.id)
+    .doc(targetUid)
     .set(
       {
-        uid: doc.id,
-        username,
-        usernameLower: username.toLowerCase(),
+        uid: targetUid,
+        username: resolvedUsername,
+        usernameLower: resolvedUsername.toLowerCase(),
         photoUrl,
         updatedAt: FieldValue.serverTimestamp(),
       },
@@ -65,7 +102,7 @@ export const lookupUserByIdentifier = onCall(async (request) => {
 
   return {
     found: true,
-    profile: { uid: doc.id, username, photoUrl } satisfies PublicProfileDto,
+    profile: { uid: targetUid, username: resolvedUsername, photoUrl } satisfies PublicProfileDto,
   };
 });
 

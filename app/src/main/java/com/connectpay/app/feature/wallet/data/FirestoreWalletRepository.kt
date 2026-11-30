@@ -60,10 +60,21 @@ class FirestoreWalletRepository(
             apiClient.postJson("/api/wallet/ensure", JSONObject())
             return@suspendRunCatching Unit
         }
-        firebase.functions
-            .getHttpsCallable(FunctionNames.ENSURE_WALLET)
-            .call()
-            .await()
+        try {
+            firebase.functions
+                .getHttpsCallable(FunctionNames.ENSURE_WALLET)
+                .call()
+                .await()
+        } catch (e: Exception) {
+            val msg = e.message ?: e.localizedMessage ?: ""
+            if (msg.contains("NOT_FOUND", ignoreCase = true) || msg.contains("404", ignoreCase = true)) {
+                throw IllegalStateException(
+                    "Wallet backend endpoint is unavailable. Set NOTIFICATION_BACKEND_URL in local.properties to your Render server (or deploy Firebase Functions) and rebuild.",
+                    e,
+                )
+            }
+            throw e
+        }
         Unit
     }
 

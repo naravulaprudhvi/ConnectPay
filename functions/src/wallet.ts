@@ -30,9 +30,9 @@ const DEMO_MODE_ENABLED = defineBoolean("DEMO_MODE_ENABLED", {
 });
 
 const NEW_ACCOUNT_CUTOFF_ISO = defineString("NEW_ACCOUNT_CUTOFF_ISO", {
-  default: DEFAULT_NEW_ACCOUNT_CUTOFF_ISO,
+  default: "",
   description:
-    "ISO-8601 timestamp separating existing pre-reset Auth accounts from newly registered accounts.",
+    "Optional ISO-8601 timestamp separating existing pre-reset Auth accounts from newly registered accounts.",
 });
 
 export interface WalletInitResult {
@@ -156,12 +156,15 @@ export async function initializeWalletIfMissing(uid: string): Promise<WalletInit
   const creationMillis = userRecord.metadata.creationTime
     ? Date.parse(userRecord.metadata.creationTime)
     : null;
-  const parsedCutoff = Date.parse(NEW_ACCOUNT_CUTOFF_ISO.value());
-  const cutoffMillis = Number.isFinite(parsedCutoff)
-    ? parsedCutoff
-    : Date.parse(DEFAULT_NEW_ACCOUNT_CUTOFF_ISO);
+  const rawCutoff = NEW_ACCOUNT_CUTOFF_ISO.value().trim();
+  const parsedCutoff = rawCutoff ? Date.parse(rawCutoff) : 0;
+  const cutoffMillis = rawCutoff && Number.isFinite(parsedCutoff) ? parsedCutoff : 0;
+  const eligible =
+    cutoffMillis > 0
+      ? isEligibleForWelcomeCredit(creationMillis, cutoffMillis)
+      : creationMillis !== null && Number.isFinite(creationMillis);
 
-  if (isEligibleForWelcomeCredit(creationMillis, cutoffMillis)) {
+  if (eligible) {
     return creditNewAccountWelcomeBonus(uid);
   }
 

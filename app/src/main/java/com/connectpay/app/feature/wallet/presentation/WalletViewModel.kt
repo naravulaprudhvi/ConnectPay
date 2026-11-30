@@ -76,8 +76,11 @@ class WalletViewModel(
                 onFailure = { e ->
                     isInitializingWallet.value = false
                     val raw = e.message ?: e.localizedMessage ?: ""
-                    walletInitError.value = if (raw.contains("NOT_FOUND", ignoreCase = true) || raw.contains("404", ignoreCase = true)) {
-                        "Wallet backend endpoint returned not found. Verify Render server or Firebase Functions deployment."
+                    walletInitError.value = if (raw.contains("NOT_FOUND", ignoreCase = true) ||
+                        raw.contains("404", ignoreCase = true) ||
+                        raw.contains("not configured", ignoreCase = true)
+                    ) {
+                        "Wallet backend endpoint is unreachable. Verify NOTIFICATION_BACKEND_URL or Firebase Cloud Functions deployment."
                     } else {
                         e.localizedMessage ?: "Failed to initialize demo wallet."
                     }

@@ -100,6 +100,66 @@ class ContactsViewModelTest {
     }
 
     @Test
+    fun `two-account search, start 1-to-1 chat without contacts, prevent duplicates, and map backend error cleanly`() =
+        runTest {
+            val alice = UserProfile(uid = "uid_alice", username = "Alice", email = "alice@test.com")
+            val bob = UserProfile(uid = "uid_bob", username = "BobPay", email = "bob@test.com")
+            val sharedConversations = MutableStateFlow<List<Conversation>>(emptyList())
+
+            val chatRepoA = FakeChatRepoWithState(sharedConversations)
+            val aliceVm = ContactsViewModel(
+                authRepository = FakeAuthRepo(alice.uid),
+                userRepository = FakeUserRepo(listOf(alice, bob)),
+                chatRepository = chatRepoA,
+            )
+            advanceUntilIdle()
+
+            // Before any chat exists, Bob is NOT in Alice's contact list.
+            assertTrue((aliceVm.uiState.value as UiState.Success).data.users.isEmpty())
+
+            // Alice searches Bob by exact username, sees sanitized public profile, and opens 1:1 chat directly.
+            aliceVm.updateQuery("BobPay")
+            aliceVm.searchExactUser()
+            advanceUntilIdle()
+            val match = (aliceVm.uiState.value as UiState.Success).data.exactSearchMatch
+            assertNotNull(match)
+            assertEquals("uid_bob", match?.uid)
+            assertEquals("", match?.email)
+
+            var openedCidByAlice = ""
+            aliceVm.openChatWith(match!!) { openedCidByAlice = it }
+            advanceUntilIdle()
+            assertEquals("uid_alice_uid_bob", openedCidByAlice)
+
+            // Bob opening chat with Alice resolves the SAME canonical conversation ID (no duplicate thread).
+            val bobVm = ContactsViewModel(
+                authRepository = FakeAuthRepo(bob.uid),
+                userRepository = FakeUserRepo(listOf(alice, bob)),
+                chatRepository = FakeChatRepoWithState(sharedConversations),
+            )
+            advanceUntilIdle()
+            var openedCidByBob = ""
+            bobVm.openChatWith(alice.copy(email = "")) { openedCidByBob = it }
+            advanceUntilIdle()
+            assertEquals(openedCidByAlice, openedCidByBob)
+            assertEquals(1, sharedConversations.value.size)
+
+            // Search failure maps cryptic NOT_FOUND into actionable backend configuration error.
+            val failingVm = ContactsViewModel(
+                authRepository = FakeAuthRepo(alice.uid),
+                userRepository = FailingSearchUserRepo(),
+                chatRepository = FakeChatRepo(emptyList()),
+            )
+            advanceUntilIdle()
+            failingVm.updateQuery("BobPay")
+            failingVm.searchExactUser()
+            advanceUntilIdle()
+            val errMsg = (failingVm.uiState.value as UiState.Success).data.searchError
+            assertNotNull(errMsg)
+            assertTrue(errMsg!!.contains("NOTIFICATION_BACKEND_URL"))
+        }
+
+    @Test
     fun `notifications repository excludes individual chat types from in-app feed`() {
         assertFalse(FirestoreNotificationRepository.isFeedEligibleType(NotificationType.NEW_MESSAGE))
         assertFalse(FirestoreNotificationRepository.isFeedEligibleType(NotificationType.GROUP_MESSAGE))
@@ -187,6 +247,79 @@ class ContactsViewModelTest {
             messageId: String,
             currentUserId: String,
             isGroup: Boolean,
+        ) = Result.success(Unit)
+    }
+
+    private class FakeChatRepoWithState(
+        private val flow: MutableStateFlow<List<Conversation>>,
+    ) : ChatRepository {
+        override fun observeConversations(userId: String) = flow
+        override fun observeConversation(conversationId: String) = MutableStateFlow<Conversation?>(null)
+        override fun observeMessages(conversationId: String) = MutableStateFlow<List<Message>>(emptyList())
+        override suspend fun getOrCreateConversation(currentUserId: String, otherUserId: String): Result<String> {
+            val participants = listOf(currentUserId, otherUserId).sorted()
+            val cid = "${participants[0]}_${participants[1]}"
+            if (flow.value.none { it.id == cid }) {
+                flow.value = flow.value + Conversation(
+                    id = cid,
+                    participantIds = participants,
+                    unreadCounts = participants.associateWith { 0 },
+                )
+            }
+            return Result.success(cid)
+        }
+        override suspend fun createGroupConversation(title: String, creatorId: String, memberIds: List<String>) =
+            Result.success("grp_1")
+        override suspend fun sendMessage(
+            conversationId: String,
+            receiverId: String,
+            content: String,
+            imageUri: Uri?,
+            isGroup: Boolean,
+        ) = Result.success(Unit)
+        override suspend fun markMessagesAsDelivered(
+            conversationId: String,
+            messageIds: List<String>,
+            currentUserId: String,
+            isGroup: Boolean,
+        ) = Result.success(Unit)
+        override suspend fun markMessagesAsRead(
+            conversationId: String,
+            messageIds: List<String>,
+            currentUserId: String,
+            isGroup: Boolean,
+        ) = Result.success(Unit)
+        override suspend fun clearUnreadCount(conversationId: String, currentUserId: String) = Result.success(Unit)
+        override suspend fun acknowledgePendingDeliveriesForConversation(
+            conversation: Conversation,
+            currentUserId: String,
+        ) = Result.success(0)
+        override suspend fun deleteMessageForMe(conversationId: String, messageId: String, currentUserId: String) =
+            Result.success(Unit)
+        override suspend fun deleteMessageForEveryone(
+            conversationId: String,
+            messageId: String,
+            currentUserId: String,
+            isGroup: Boolean,
+        ) = Result.success(Unit)
+    }
+
+    private class FailingSearchUserRepo : UserRepository {
+        override fun observeRegisteredUsers(excludeUid: String?) = MutableStateFlow(emptyList<UserProfile>())
+        override fun observeUser(uid: String) = MutableStateFlow<UserProfile?>(null)
+        override suspend fun getUsersByIds(uids: Set<String>) = emptyMap<String, UserProfile>()
+        override suspend fun searchUserByExactIdentifier(query: String, excludeUid: String?) =
+            Result.failure<UserProfile?>(IllegalStateException("NOT_FOUND"))
+        override suspend fun updateProfile(uid: String, username: String, photoUrl: String?) = Result.success(Unit)
+        override suspend fun uploadProfilePhoto(uid: String, imageUri: Uri) = Result.success("")
+        override suspend fun syncNotificationPreferences(
+            uid: String,
+            messageNotificationsEnabled: Boolean,
+            groupNotificationsEnabled: Boolean,
+            paymentNotificationsEnabled: Boolean,
+            requestNotificationsEnabled: Boolean,
+            accountNotificationsEnabled: Boolean,
+            showMessagePreviewInNotifications: Boolean,
         ) = Result.success(Unit)
     }
 }

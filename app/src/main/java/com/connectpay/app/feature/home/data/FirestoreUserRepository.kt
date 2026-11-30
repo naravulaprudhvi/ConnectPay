@@ -111,6 +111,9 @@ class FirestoreUserRepository(
                 "/api/users/lookup",
                 JSONObject().apply { put("query", clean) },
             )
+            if (res.optBoolean("isSelf", false)) {
+                throw IllegalArgumentException("That identifier belongs to your signed-in account.")
+            }
             if (!res.optBoolean("found", false)) {
                 null
             } else {
@@ -125,12 +128,26 @@ class FirestoreUserRepository(
                 }
             }
         } else {
-            val callableRes = firebase.functions
-                .getHttpsCallable(FunctionNames.LOOKUP_USER_BY_IDENTIFIER)
-                .call(hashMapOf("query" to clean))
-                .await()
+            val callableRes = try {
+                firebase.functions
+                    .getHttpsCallable(FunctionNames.LOOKUP_USER_BY_IDENTIFIER)
+                    .call(hashMapOf("query" to clean))
+                    .await()
+            } catch (e: Exception) {
+                val msg = e.message ?: e.localizedMessage ?: ""
+                if (msg.contains("NOT_FOUND", ignoreCase = true) || msg.contains("404", ignoreCase = true)) {
+                    throw IllegalStateException(
+                        "User search backend is unavailable. Set NOTIFICATION_BACKEND_URL in local.properties to your Render server (or deploy Firebase Functions) and rebuild.",
+                        e,
+                    )
+                }
+                throw e
+            }
             @Suppress("UNCHECKED_CAST")
             val map = callableRes.data as? Map<String, Any?>
+            if (map?.get("isSelf") == true) {
+                throw IllegalArgumentException("That identifier belongs to your signed-in account.")
+            }
             if (map?.get("found") != true) {
                 null
             } else {

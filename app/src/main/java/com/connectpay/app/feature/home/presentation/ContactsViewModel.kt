@@ -11,6 +11,7 @@ import com.connectpay.app.feature.chat.domain.ChatRepository
 import com.connectpay.app.feature.chat.domain.model.ConversationType
 import com.connectpay.app.feature.home.domain.UserRepository
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -69,14 +70,16 @@ class ContactsViewModel(
         searchQuery.value = query
         searchJob?.cancel()
         searchState.value = SearchState()
+        val clean = query.trim()
+        if (clean.length >= 3) {
+            searchJob = viewModelScope.launch {
+                delay(450L)
+                executeExactLookup(clean)
+            }
+        }
     }
 
     fun searchExactUser() {
-        val currentUid = authRepository.currentUserId
-        if (!authRepository.isFirebaseConfigured || currentUid == null) {
-            searchState.value = SearchState(error = "Sign in to search ConnectPay users.")
-            return
-        }
         val clean = searchQuery.value.trim()
         if (clean.length < 2) {
             searchState.value = SearchState(error = "Enter an exact username or email address.")
@@ -84,22 +87,31 @@ class ContactsViewModel(
         }
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
-            searchState.value = SearchState(isSearching = true)
-            userRepository.searchUserByExactIdentifier(clean, excludeUid = currentUid).fold(
-                onSuccess = { matched ->
-                    searchState.value = if (matched != null) {
-                        SearchState(match = matched)
-                    } else {
-                        SearchState(notFound = true)
-                    }
-                },
-                onFailure = { err ->
-                    searchState.value = SearchState(
-                        error = friendlySearchError(err),
-                    )
-                },
-            )
+            executeExactLookup(clean)
         }
+    }
+
+    private suspend fun executeExactLookup(cleanQuery: String) {
+        val currentUid = authRepository.currentUserId
+        if (!authRepository.isFirebaseConfigured || currentUid == null) {
+            searchState.value = SearchState(error = "Sign in to search ConnectPay users.")
+            return
+        }
+        searchState.value = SearchState(isSearching = true)
+        userRepository.searchUserByExactIdentifier(cleanQuery, excludeUid = currentUid).fold(
+            onSuccess = { matched ->
+                searchState.value = if (matched != null) {
+                    SearchState(match = matched)
+                } else {
+                    SearchState(notFound = true)
+                }
+            },
+            onFailure = { err ->
+                searchState.value = SearchState(
+                    error = friendlySearchError(err),
+                )
+            },
+        )
     }
 
     private fun friendlySearchError(err: Throwable): String {

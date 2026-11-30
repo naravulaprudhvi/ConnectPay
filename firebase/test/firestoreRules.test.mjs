@@ -65,6 +65,342 @@ async function fsPatch(docPath, fields, uid = null) {
   });
 }
 
+async function fsCommit(writes, uid) {
+  return fetch(`${BASE_V1}:commit`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${fakeFirebaseJwt(uid)}`,
+    },
+    body: JSON.stringify({ writes }),
+  });
+}
+
+function docName(docPath) {
+  return `projects/${PROJECT_ID}/databases/(default)/documents/${docPath}`;
+}
+
+test("Two-account end-to-end flow under live Firestore rules: register, search, open profile, start 1:1 chat, message, reply, receipts, and delete", async () => {
+  await clearEmulator();
+
+  // 1. Account A registers via client batch write (users + publicProfiles + publicUsernameIndex with server timestamps).
+  const regA = await fsCommit(
+    [
+      {
+        update: {
+          name: docName("users/acctA"),
+          fields: {
+            uid: { stringValue: "acctA" },
+            username: { stringValue: "AlicePay" },
+            usernameLower: { stringValue: "alicepay" },
+            email: { stringValue: "alicepay@example.com" },
+            photoUrl: { nullValue: null },
+          },
+        },
+        updateTransforms: [{ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }],
+      },
+      {
+        update: {
+          name: docName("publicProfiles/acctA"),
+          fields: {
+            uid: { stringValue: "acctA" },
+            username: { stringValue: "AlicePay" },
+            usernameLower: { stringValue: "alicepay" },
+            photoUrl: { nullValue: null },
+          },
+        },
+        updateTransforms: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }],
+      },
+      {
+        update: {
+          name: docName("publicUsernameIndex/alicepay"),
+          fields: {
+            uid: { stringValue: "acctA" },
+            username: { stringValue: "AlicePay" },
+            photoUrl: { nullValue: null },
+          },
+        },
+        updateTransforms: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }],
+      },
+    ],
+    "acctA"
+  );
+  assert.equal(regA.status, 200, `Account A registration failed: ${await regA.clone().text()}`);
+
+  // 2. Account B registers identically.
+  const regB = await fsCommit(
+    [
+      {
+        update: {
+          name: docName("users/acctB"),
+          fields: {
+            uid: { stringValue: "acctB" },
+            username: { stringValue: "BobPay" },
+            usernameLower: { stringValue: "bobpay" },
+            email: { stringValue: "bobpay@example.com" },
+            photoUrl: { nullValue: null },
+          },
+        },
+        updateTransforms: [{ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }],
+      },
+      {
+        update: {
+          name: docName("publicProfiles/acctB"),
+          fields: {
+            uid: { stringValue: "acctB" },
+            username: { stringValue: "BobPay" },
+            usernameLower: { stringValue: "bobpay" },
+            photoUrl: { nullValue: null },
+          },
+        },
+        updateTransforms: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }],
+      },
+      {
+        update: {
+          name: docName("publicUsernameIndex/bobpay"),
+          fields: {
+            uid: { stringValue: "acctB" },
+            username: { stringValue: "BobPay" },
+            photoUrl: { nullValue: null },
+          },
+        },
+        updateTransforms: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }],
+      },
+    ],
+    "acctB"
+  );
+  assert.equal(regB.status, 200, `Account B registration failed: ${await regB.clone().text()}`);
+
+  // 3. Account A searches Account B by exact username & opens public profile (private user doc stays 403).
+  const searchB = await fsGet("publicUsernameIndex/bobpay", "acctA");
+  assert.equal(searchB.status, 200);
+  const searchBJson = await searchB.json();
+  assert.equal(searchBJson.fields.uid.stringValue, "acctB");
+  assert.equal(searchBJson.fields.username.stringValue, "BobPay");
+  assert.equal((await fsGet("publicProfiles/acctB", "acctA")).status, 200);
+  assert.equal((await fsGet("users/acctB", "acctA")).status, 403);
+
+  // 4. Account A checks canonical conversation acctA_acctB (does not exist -> allowed) and starts conversation.
+  const cid = "acctA_acctB";
+  assert.equal((await fsGet(`conversations/${cid}`, "acctA")).status, 404);
+  const createConv = await fsCommit(
+    [
+      {
+        update: {
+          name: docName(`conversations/${cid}`),
+          fields: {
+            type: { stringValue: "direct" },
+            participantIds: { arrayValue: { values: [{ stringValue: "acctA" }, { stringValue: "acctB" }] } },
+            lastMessagePreview: { nullValue: null },
+            lastMessageSenderId: { nullValue: null },
+            unreadCounts: {
+              mapValue: {
+                fields: {
+                  acctA: { integerValue: "0" },
+                  acctB: { integerValue: "0" },
+                },
+              },
+            },
+          },
+        },
+        updateTransforms: [
+          { fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" },
+          { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" },
+        ],
+      },
+    ],
+    "acctA"
+  );
+  assert.equal(createConv.status, 200, `Create conversation failed: ${await createConv.clone().text()}`);
+  assert.equal((await fsGet(`conversations/${cid}`, "charlie")).status, 403);
+
+  // 5. Account A sends message m1 and increments Account B's unread count.
+  const sendM1 = await fsCommit(
+    [
+      {
+        update: {
+          name: docName(`conversations/${cid}/messages/m1`),
+          fields: {
+            messageId: { stringValue: "m1" },
+            conversationId: { stringValue: cid },
+            senderId: { stringValue: "acctA" },
+            receiverId: { stringValue: "acctB" },
+            text: { stringValue: "Hi Bob, ready for test transfer?" },
+            content: { stringValue: "Hi Bob, ready for test transfer?" },
+            deliveredAt: { nullValue: null },
+            readAt: { nullValue: null },
+            status: { stringValue: "sent" },
+            imageUrl: { nullValue: null },
+          },
+        },
+        updateTransforms: [{ fieldPath: "sentAt", setToServerValue: "REQUEST_TIME" }],
+      },
+      {
+        update: {
+          name: docName(`conversations/${cid}`),
+          fields: {
+            lastMessagePreview: { stringValue: "Hi Bob, ready for test transfer?" },
+            lastMessageSenderId: { stringValue: "acctA" },
+            unreadCounts: {
+              mapValue: {
+                fields: {
+                  acctA: { integerValue: "0" },
+                  acctB: { integerValue: "1" },
+                },
+              },
+            },
+          },
+        },
+        updateMask: { fieldPaths: ["lastMessagePreview", "lastMessageSenderId", "unreadCounts.acctB"] },
+        updateTransforms: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }],
+      },
+    ],
+    "acctA"
+  );
+  assert.equal(sendM1.status, 200, `Account A send m1 failed: ${await sendM1.clone().text()}`);
+
+  // 6. Account B receives m1, marks read, and resets unreadCounts.acctB to 0.
+  const readM1ByB = await fsGet(`conversations/${cid}/messages/m1`, "acctB");
+  assert.equal(readM1ByB.status, 200);
+  const markRead = await fsCommit(
+    [
+      {
+        update: {
+          name: docName(`conversations/${cid}/messages/m1`),
+          fields: {
+            status: { stringValue: "read" },
+          },
+        },
+        updateMask: { fieldPaths: ["status"] },
+        updateTransforms: [
+          { fieldPath: "deliveredAt", setToServerValue: "REQUEST_TIME" },
+          { fieldPath: "readAt", setToServerValue: "REQUEST_TIME" },
+        ],
+      },
+      {
+        update: {
+          name: docName(`conversations/${cid}`),
+          fields: {
+            unreadCounts: {
+              mapValue: {
+                fields: {
+                  acctB: { integerValue: "0" },
+                },
+              },
+            },
+          },
+        },
+        updateMask: { fieldPaths: ["unreadCounts.acctB"] },
+      },
+    ],
+    "acctB"
+  );
+  assert.equal(markRead.status, 200, `Account B read receipt failed: ${await markRead.clone().text()}`);
+
+  // 7. Account B replies m2 -> Account A receives it.
+  const replyM2 = await fsCommit(
+    [
+      {
+        update: {
+          name: docName(`conversations/${cid}/messages/m2`),
+          fields: {
+            messageId: { stringValue: "m2" },
+            conversationId: { stringValue: cid },
+            senderId: { stringValue: "acctB" },
+            receiverId: { stringValue: "acctA" },
+            text: { stringValue: "Yes Alice, received!" },
+            content: { stringValue: "Yes Alice, received!" },
+            deliveredAt: { nullValue: null },
+            readAt: { nullValue: null },
+            status: { stringValue: "sent" },
+            imageUrl: { nullValue: null },
+          },
+        },
+        updateTransforms: [{ fieldPath: "sentAt", setToServerValue: "REQUEST_TIME" }],
+      },
+      {
+        update: {
+          name: docName(`conversations/${cid}`),
+          fields: {
+            lastMessagePreview: { stringValue: "Yes Alice, received!" },
+            lastMessageSenderId: { stringValue: "acctB" },
+            unreadCounts: {
+              mapValue: {
+                fields: {
+                  acctA: { integerValue: "1" },
+                },
+              },
+            },
+          },
+        },
+        updateMask: { fieldPaths: ["lastMessagePreview", "lastMessageSenderId", "unreadCounts.acctA"] },
+        updateTransforms: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }],
+      },
+    ],
+    "acctB"
+  );
+  assert.equal(replyM2.status, 200, `Account B reply failed: ${await replyM2.clone().text()}`);
+  const readM2ByA = await fsGet(`conversations/${cid}/messages/m2`, "acctA");
+  assert.equal(readM2ByA.status, 200);
+
+  // 8. Delete for me (A hides m2) & Delete for everyone (sender A allowed on m1; receiver B blocked on m1).
+  const deleteForMe = await fsCommit(
+    [
+      {
+        update: {
+          name: docName(`conversations/${cid}/messages/m2`),
+          fields: {
+            deletedFor: { mapValue: { fields: { acctA: { booleanValue: true } } } },
+          },
+        },
+        updateMask: { fieldPaths: ["deletedFor.acctA"] },
+      },
+    ],
+    "acctA"
+  );
+  assert.equal(deleteForMe.status, 200);
+
+  const illegalDeleteAllByB = await fsCommit(
+    [
+      {
+        update: {
+          name: docName(`conversations/${cid}/messages/m1`),
+          fields: {
+            deletedForEveryone: { booleanValue: true },
+            content: { stringValue: "This message was deleted" },
+            text: { stringValue: "This message was deleted" },
+            imageUrl: { nullValue: null },
+          },
+        },
+        updateMask: { fieldPaths: ["deletedForEveryone", "content", "text", "imageUrl"] },
+        updateTransforms: [{ fieldPath: "deletedAt", setToServerValue: "REQUEST_TIME" }],
+      },
+    ],
+    "acctB"
+  );
+  assert.equal(illegalDeleteAllByB.status, 403);
+
+  const senderDeleteAllByA = await fsCommit(
+    [
+      {
+        update: {
+          name: docName(`conversations/${cid}/messages/m1`),
+          fields: {
+            deletedForEveryone: { booleanValue: true },
+            content: { stringValue: "This message was deleted" },
+            text: { stringValue: "This message was deleted" },
+            imageUrl: { nullValue: null },
+          },
+        },
+        updateMask: { fieldPaths: ["deletedForEveryone", "content", "text", "imageUrl"] },
+        updateTransforms: [{ fieldPath: "deletedAt", setToServerValue: "REQUEST_TIME" }],
+      },
+    ],
+    "acctA"
+  );
+  assert.equal(senderDeleteAllByA.status, 200);
+});
+
 test("Firestore rules: strict user isolation, no enumeration, immutable wallets/transactions, and collection privacy", async () => {
   await clearEmulator();
 

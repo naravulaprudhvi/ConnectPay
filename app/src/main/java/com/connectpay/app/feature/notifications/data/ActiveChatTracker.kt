@@ -1,6 +1,8 @@
 package com.connectpay.app.feature.notifications.data
 
+import android.app.KeyguardManager
 import android.content.Context
+import android.os.PowerManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Collections
@@ -39,10 +41,18 @@ object ActiveChatTracker {
     private val shownNotificationIds = Collections.synchronizedSet(LinkedHashSet<String>())
     private val bufferLock = Any()
 
-    fun isConversationVisible(conversationId: String?): Boolean =
-        !conversationId.isNullOrBlank() &&
-            isAppInForeground &&
-            activeConversationId == conversationId
+    fun isConversationVisible(conversationId: String?, context: Context? = null): Boolean {
+        if (conversationId.isNullOrBlank() || !isAppInForeground || activeConversationId != conversationId) {
+            return false
+        }
+        if (context != null) {
+            val pm = runCatching { context.getSystemService(PowerManager::class.java) }.getOrNull()
+            if (pm != null && !pm.isInteractive) return false
+            val km = runCatching { context.getSystemService(KeyguardManager::class.java) }.getOrNull()
+            if (km != null && km.isKeyguardLocked) return false
+        }
+        return true
+    }
 
     fun markShownIfNew(notificationId: String, context: Context? = null): Boolean {
         if (notificationId.isBlank()) return true

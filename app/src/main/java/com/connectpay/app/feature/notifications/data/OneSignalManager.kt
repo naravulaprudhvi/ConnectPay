@@ -79,7 +79,7 @@ class OneSignalManager(
                 ?.optString("conversationId", "")
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
-            if (ActiveChatTracker.isConversationVisible(conversationId)) {
+            if (ActiveChatTracker.isConversationVisible(conversationId, appContext)) {
                 event.preventDefault()
                 Log.d(TAG, "Suppressed foreground OneSignal notification for visible chat $conversationId")
                 return

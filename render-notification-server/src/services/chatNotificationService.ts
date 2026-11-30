@@ -235,34 +235,6 @@ export async function processChatMessageNotification(
           return { receiverId, outcome: "disabled_by_preference" };
         }
 
-        const oneSignalFn = deps?.dispatchOneSignal ?? sendOneSignalNotification;
-        const oneSignalPromise = oneSignalFn(
-          {
-            notificationId: built.notificationId,
-            type: built.type,
-            recipientUid: receiverId,
-            title: built.title,
-            message: built.body,
-            relevantUserId: messageSenderId,
-            relatedId: conversationId,
-            conversationId,
-            messageId,
-            senderName,
-            groupTitle,
-            unreadCount,
-            deepLink: `connectpay://chat/${encodeURIComponent(conversationId)}`,
-          },
-          { db, ...(deps?.oneSignalDeps ?? {}) }
-        ).catch((err) => {
-          console.warn("OneSignal chat dispatch failed safely", {
-            conversationId,
-            messageId,
-            receiverId,
-            error: err instanceof Error ? err.name : "ONESIGNAL_ERROR",
-          });
-          return { notificationId: built.notificationId, recipientUid: receiverId, outcome: "failed" as const };
-        });
-
         const deliveryRef = db.collection("notificationDeliveries").doc(built.notificationId);
         const claim = await db.runTransaction(async (tx) => {
           const snap = await tx.get(deliveryRef);
@@ -295,13 +267,39 @@ export async function processChatMessageNotification(
         });
 
         if (claim.action === "skip_sent") {
-          await oneSignalPromise;
           return { receiverId, outcome: "already_sent" };
         }
         if (claim.action === "skip_in_flight") {
-          await oneSignalPromise;
           return { receiverId, outcome: "in_flight" };
         }
+
+        const oneSignalFn = deps?.dispatchOneSignal ?? sendOneSignalNotification;
+        const oneSignalPromise = oneSignalFn(
+          {
+            notificationId: built.notificationId,
+            type: built.type,
+            recipientUid: receiverId,
+            title: built.title,
+            message: built.body,
+            relevantUserId: messageSenderId,
+            relatedId: conversationId,
+            conversationId,
+            messageId,
+            senderName,
+            groupTitle,
+            unreadCount,
+            deepLink: `connectpay://chat/${encodeURIComponent(conversationId)}`,
+          },
+          { db, ...(deps?.oneSignalDeps ?? {}) }
+        ).catch((err) => {
+          console.warn("OneSignal chat dispatch failed safely", {
+            conversationId,
+            messageId,
+            receiverId,
+            error: err instanceof Error ? err.name : "ONESIGNAL_ERROR",
+          });
+          return { notificationId: built.notificationId, recipientUid: receiverId, outcome: "failed" as const };
+        });
 
         const validDocs = tokensSnap.docs.filter((d) => {
           const token = (d.get("token") as string | undefined) || d.id;

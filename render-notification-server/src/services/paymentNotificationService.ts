@@ -232,6 +232,39 @@ export async function processTransactionNotification(
           return { receiverId: target.uid, outcome: "disabled_by_preference" };
         }
 
+        const deliveryRef = db.collection("notificationDeliveries").doc(target.payload.notificationId);
+        const claim = await db.runTransaction(async (tx) => {
+          const snap = await tx.get(deliveryRef);
+          const existing = snap.exists ? (snap.data() as StoredDeliveryRecord) : undefined;
+          const nowMillis = now();
+          const decision = evaluateDeliveryClaim(existing, nowMillis, lockTimeoutMs, randomUUID());
+          if (decision.action !== "claim") return decision;
+
+          tx.set(
+            deliveryRef,
+            {
+              notificationId: target.payload.notificationId,
+              transactionId,
+              receiverId: target.uid,
+              status: "processing",
+              lockOwnerId: decision.lockOwnerId,
+              lockedAtMillis: nowMillis,
+              attempts: decision.nextAttempts,
+              sentTokenHashes: decision.sentTokenHashes,
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          );
+          return decision;
+        });
+
+        if (claim.action === "skip_sent") {
+          return { receiverId: target.uid, outcome: "already_sent" };
+        }
+        if (claim.action === "skip_in_flight") {
+          return { receiverId: target.uid, outcome: "in_flight" };
+        }
+
         const oneSignalFn = deps?.dispatchOneSignal ?? sendOneSignalNotification;
         const safeCopy = buildPrivacySafeOneSignalCopy({
           type: target.payload.type,
@@ -267,41 +300,6 @@ export async function processTransactionNotification(
             outcome: "failed" as const,
           };
         });
-
-        const deliveryRef = db.collection("notificationDeliveries").doc(target.payload.notificationId);
-        const claim = await db.runTransaction(async (tx) => {
-          const snap = await tx.get(deliveryRef);
-          const existing = snap.exists ? (snap.data() as StoredDeliveryRecord) : undefined;
-          const nowMillis = now();
-          const decision = evaluateDeliveryClaim(existing, nowMillis, lockTimeoutMs, randomUUID());
-          if (decision.action !== "claim") return decision;
-
-          tx.set(
-            deliveryRef,
-            {
-              notificationId: target.payload.notificationId,
-              transactionId,
-              receiverId: target.uid,
-              status: "processing",
-              lockOwnerId: decision.lockOwnerId,
-              lockedAtMillis: nowMillis,
-              attempts: decision.nextAttempts,
-              sentTokenHashes: decision.sentTokenHashes,
-              updatedAt: FieldValue.serverTimestamp(),
-            },
-            { merge: true }
-          );
-          return decision;
-        });
-
-        if (claim.action === "skip_sent") {
-          await oneSignalPromise;
-          return { receiverId: target.uid, outcome: "already_sent" };
-        }
-        if (claim.action === "skip_in_flight") {
-          await oneSignalPromise;
-          return { receiverId: target.uid, outcome: "in_flight" };
-        }
 
         const validDocs = tokensSnap.docs.filter((d) => {
           const tok = (d.get("token") as string | undefined) || d.id;

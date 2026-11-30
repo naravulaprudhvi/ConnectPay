@@ -81,8 +81,8 @@ internal object IncomingPushHandler {
             }
         }
 
-        // Case A: User is currently viewing this exact conversation in the foreground.
-        if (isChat && ActiveChatTracker.isConversationVisible(rawParsed.conversationId)) {
+        // Case A: User is currently viewing this exact conversation in the foreground (and screen unlocked).
+        if (isChat && ActiveChatTracker.isConversationVisible(rawParsed.conversationId, appContext)) {
             ActiveChatTracker.markShownIfNew(rawParsed.notificationId, appContext)
             Log.d(TAG, "Suppressed banner for active visible chat ${rawParsed.conversationId}")
             return false

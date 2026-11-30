@@ -125,61 +125,39 @@ class FirestoreUserRepository(
                     "/api/users/lookup",
                     JSONObject().apply { put("query", clean) },
                 )
-                if (res.optBoolean("isSelf", false)) {
-                    throw IllegalArgumentException("That identifier belongs to your signed-in account.")
-                }
-                if (!res.optBoolean("found", false)) {
-                    null
-                } else {
-                    val obj = res.optJSONObject("profile")
-                    obj?.let {
-                        UserProfile(
-                            uid = it.getString("uid"),
-                            username = it.getString("username"),
-                            email = "",
-                            photoUrl = if (it.isNull("photoUrl")) null else it.optString("photoUrl").takeIf { url -> url.isNotBlank() },
-                        )
-                    }
-                }
+                parseBackendLookupJson(res)
             } else {
-                val callableRes = firebase.functions
-                    .getHttpsCallable(FunctionNames.LOOKUP_USER_BY_IDENTIFIER)
-                    .call(hashMapOf("query" to clean))
-                    .await()
-                @Suppress("UNCHECKED_CAST")
-                val map = callableRes.data as? Map<String, Any?>
-                if (map?.get("isSelf") == true) {
-                    throw IllegalArgumentException("That identifier belongs to your signed-in account.")
-                }
-                if (map?.get("found") != true) {
-                    null
-                } else {
-                    @Suppress("UNCHECKED_CAST")
-                    val p = map["profile"] as? Map<String, Any?>
-                    p?.let {
-                        UserProfile(
-                            uid = it["uid"] as String,
-                            username = it["username"] as String,
-                            email = "",
-                            photoUrl = it["photoUrl"] as? String,
-                        )
-                    }
-                }
+                lookupViaCloudFunction(clean)
             }
         } catch (e: Exception) {
             if (e is IllegalArgumentException) throw e
-            val msg = e.message ?: e.localizedMessage ?: ""
-            val isNotDeployed = msg.contains("NOT_FOUND", ignoreCase = true) ||
-                msg.contains("404", ignoreCase = true) ||
-                msg.contains("not configured", ignoreCase = true) ||
-                (e is com.connectpay.app.core.network.ConnectPayApiException && e.statusCode == 404)
-            if (isNotDeployed && !clean.contains("@")) {
-                lookupByExactPublicUsernameIndex(clean, excludeUid)
+            val isNotDeployed = isEndpointUnavailableError(e)
+            val isTransient = isTransientBackendError(e)
+
+            if (!clean.contains("@")) {
+                // Fast direct exact-username fallback (`publicUsernameIndex/{usernameLower}`)
+                // succeeds even if Render is cold-starting, sleeping, or lacks /api/users/lookup.
+                val directMatch = runCatching { lookupByExactPublicUsernameIndex(clean, excludeUid) }
+                val directFailure = directMatch.exceptionOrNull()
+                if (directFailure is IllegalArgumentException) throw directFailure
+                val foundDirectly = directMatch.getOrNull()
+                if (foundDirectly != null) {
+                    foundDirectly
+                } else if (isNotDeployed) {
+                    tryCloudFunctionFallbackOrNull(clean, originalError = e, isEmail = false)
+                } else if (isTransient) {
+                    if (directMatch.isSuccess) {
+                        throw IllegalStateException(
+                            "Server is waking up. Please wait a moment and try again.",
+                            e,
+                        )
+                    }
+                    throw e
+                } else {
+                    throw e
+                }
             } else if (isNotDeployed) {
-                throw IllegalStateException(
-                    "Email lookup endpoint is unavailable until the backend is deployed. Search by exact username or deploy the backend.",
-                    e,
-                )
+                tryCloudFunctionFallbackOrNull(clean, originalError = e, isEmail = true)
             } else {
                 throw e
             }
@@ -190,6 +168,83 @@ class FirestoreUserRepository(
             cache[sanitized.uid] = sanitized
         }
         sanitized
+    }
+
+    private fun parseBackendLookupJson(res: JSONObject): UserProfile? {
+        if (res.optBoolean("isSelf", false)) {
+            throw IllegalArgumentException("That identifier belongs to your signed-in account.")
+        }
+        if (!res.optBoolean("found", false)) {
+            return null
+        }
+        val obj = res.optJSONObject("profile") ?: return null
+        return UserProfile(
+            uid = obj.getString("uid"),
+            username = obj.getString("username"),
+            email = "",
+            photoUrl = if (obj.isNull("photoUrl")) null else obj.optString("photoUrl").takeIf { url -> url.isNotBlank() },
+        )
+    }
+
+    private suspend fun lookupViaCloudFunction(clean: String): UserProfile? {
+        val callableRes = firebase.functions
+            .getHttpsCallable(FunctionNames.LOOKUP_USER_BY_IDENTIFIER)
+            .call(hashMapOf("query" to clean))
+            .await()
+        @Suppress("UNCHECKED_CAST")
+        val map = callableRes.data as? Map<String, Any?>
+        if (map?.get("isSelf") == true) {
+            throw IllegalArgumentException("That identifier belongs to your signed-in account.")
+        }
+        if (map?.get("found") != true) {
+            return null
+        }
+        @Suppress("UNCHECKED_CAST")
+        val p = map["profile"] as? Map<String, Any?> ?: return null
+        return UserProfile(
+            uid = p["uid"] as String,
+            username = p["username"] as String,
+            email = "",
+            photoUrl = p["photoUrl"] as? String,
+        )
+    }
+
+    private suspend fun tryCloudFunctionFallbackOrNull(
+        clean: String,
+        originalError: Exception,
+        isEmail: Boolean,
+    ): UserProfile? {
+        return try {
+            lookupViaCloudFunction(clean)
+        } catch (cfErr: Exception) {
+            if (cfErr is IllegalArgumentException) throw cfErr
+            if (isEndpointUnavailableError(cfErr)) {
+                if (isEmail) {
+                    throw IllegalStateException(
+                        "Email lookup endpoint is unavailable until the backend is deployed. Search by exact username or deploy the backend.",
+                        originalError,
+                    )
+                }
+                null
+            } else {
+                throw cfErr
+            }
+        }
+    }
+
+    private fun isEndpointUnavailableError(e: Throwable): Boolean {
+        val msg = e.message ?: e.localizedMessage ?: ""
+        return msg.contains("NOT_FOUND", ignoreCase = true) ||
+            msg.contains("404", ignoreCase = true) ||
+            msg.contains("not configured", ignoreCase = true) ||
+            (e is com.connectpay.app.core.network.ConnectPayApiException && e.statusCode == 404)
+    }
+
+    private fun isTransientBackendError(e: Throwable): Boolean {
+        if (e is com.connectpay.app.core.network.ConnectPayApiException) {
+            return e.statusCode == 429 || e.statusCode >= 500
+        }
+        return e is java.io.IOException
     }
 
     private suspend fun lookupByExactPublicUsernameIndex(
@@ -276,6 +331,15 @@ class FirestoreUserRepository(
             val existingUserSnap = firebase.firestore.collection(FirestorePaths.USERS).document(uid).get().await()
             val effectivePhoto = photoUrl ?: existingUserSnap.getString("photoUrl")
             val oldLower = existingUserSnap.getString("usernameLower")?.trim()?.lowercase(Locale.US)
+
+            val targetIndexRef = firebase.firestore
+                .collection(FirestorePaths.PUBLIC_USERNAME_INDEX)
+                .document(cleanLower)
+            val existingIndexSnap = targetIndexRef.get().await()
+            val indexOwner = existingIndexSnap.getString("uid")?.takeIf { it.isNotBlank() }
+            if (existingIndexSnap.exists() && indexOwner != uid) {
+                throw IllegalArgumentException("That username is already taken. Please choose another username.")
+            }
 
             val batch = firebase.firestore.batch()
             batch.update(firebase.firestore.collection(FirestorePaths.USERS).document(uid), updates)

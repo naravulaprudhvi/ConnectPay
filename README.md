@@ -1,6 +1,6 @@
 # ConnectPay
 
-Android fintech demonstration application combining real-time private and group messaging, WhatsApp-style read receipts, a **simulated ₹5,000** digital wallet, peer-to-peer transfers, group QR payment requests (10-minute server expiry), CameraX + ML Kit QR scanning, automatic 15-day message expiration, and Android heads-up push notifications.
+Android fintech demonstration application combining real-time private and group messaging, WhatsApp-style delivery & read receipts, a **simulated ₹10,000** digital wallet, peer-to-peer transfers, group collections & QR payment requests, CameraX + ML Kit QR scanning, automatic 15-day message expiration, and Android heads-up push notifications (FCM + OneSignal).
 
 > Educational portfolio project. All balances use simulated `₹` (`INR` demo) funds. No real banking, UPI, or payment providers are connected.
 
@@ -11,14 +11,13 @@ Android fintech demonstration application combining real-time private and group 
 | Module | Implementation |
 |---|---|
 | **Fintech UI/UX** | Material 3 Navy Blue (`#0F294A`) design system with light/dark theme support, tabular currency formatting (`Long` paise), structured ledger cards, and accessible contrast. |
-| **Authentication** | Firebase Auth Email/Password login & registration, `users/{uid}` profile creation/backfill, reactive `AuthStateListener`, field validation, and FCM token cleanup on sign-out. |
-| **Notification System** | 5 versioned high-importance Android notification channels (`*_v2` with sound, vibration, and heads-up capability), synchronous background/terminated FCM handling (`ConnectPayMessagingService`), persistent duplicate suppression (`ActiveChatTracker`), privacy-safe previews (off by default), deep-link click routing, and an in-app **Notification Diagnostics** dialog. |
-| **Initial ₹5,000 Demo Credit** | `createWalletOnSignup` & idempotent `ensureWallet` Cloud Functions credit `₹5,000.00` (`500,000` paise) exactly once per account and record an immutable `DEMO_CREDIT` transaction (`transactions/demo_credit_{uid}`). |
-| **Private & Group Chat** | Canonical 1:1 chats (`min(a,b)_max(a,b)`), multi-member group chats (`grp_*`), image sharing (`chatMedia/`), single grey tick (`sent`) vs. double coloured ticks (`read` + `readAt`) for 1:1 chats, and separate `readBy` receipts for group chats. Messages are never marked read from notification delivery. |
-| **15-Day Message Auto-Deletion** | `onMessageCreated` Cloud Function stamps server-authoritative `expiresAt = sentAt + 15 days`. `cleanupExpiredMessages` deletes expired message documents and `chatMedia/` files hourly while permanently preserving `wallets` and `transactions`. |
-| **Group Payment Requests (QR)** | Create requests inside group chats in **Equal Split** (exact paise distribution) or **Flexible Contribution** mode. Generates opaque `connectpay://pay?requestId=<id>` QR codes with ZXing, live 10-minute server-authoritative countdown, real-time participant status (`Pending`, `Paid`, `Expired`), and creator/participant notifications. |
-| **Scan & Pay (CameraX + ML Kit)** | Runtime `CAMERA` permission handling, CameraX preview + ML Kit QR barcode analysis, server validation via `getPaymentRequestDetails`, explicit payment confirmation screen, atomic `payGroupPaymentRequest` execution with idempotency keys, and manual retry on invalid/expired QRs. |
-| **Security & Data Integrity** | Hardened `firebase/firestore.rules` & `firebase/storage.rules`: clients cannot write `wallets`, `transactions`, `idempotencyKeys`, or `paymentRequests`; conversations & requests are restricted to authorized members. |
+| **Authentication & Discovery** | Firebase Auth Email/Password login & registration, private `users/{uid}` isolation, `publicProfiles/{uid}` + `publicUsernameIndex/{usernameLower}` exact-identifier discovery (username or email), and FCM/OneSignal cleanup on sign-out. |
+| **Notification System** | 6 versioned high-importance Android notification channels (`*_v2` with sound, vibration, and heads-up capability), dual FCM + OneSignal pipeline with cross-provider deduplication (`ActiveChatTracker`), Case A active-chat suppression, cross-account & self-notification filtering, privacy-safe previews, deep-link routing, and **Notification Diagnostics**. |
+| **Initial ₹10,000 Demo Credit** | Idempotent server-side `ensureWallet` (`/api/wallet/ensure` on Render + `ensureWallet` Cloud Function) credits `₹10,000.00` (`1,000,000` paise) once per eligible account and records an immutable `DEMO_CREDIT` transaction. |
+| **Private & Group Chat** | Canonical 1:1 chats (`min(a,b)_max(a,b)`), multi-member group chats (`grp_*`), image sharing (`chatMedia/`), WhatsApp-style `sent` -> `delivered` -> `read` ticks, `Delete for me` / `Delete for everyone`, and real-time unread counts. |
+| **15-Day Message Auto-Deletion** | Server stamps `expiresAt = sentAt + 15 days`. `cleanupExpiredMessages` deletes expired messages and `chatMedia/` files hourly while permanently preserving `wallets` and `transactions`. |
+| **Group Collections & QR Requests** | Create signed QR-enabled group collections and group chat payment requests (`Equal Split` or `Flexible Contribution`), scan via CameraX + ML Kit, and execute atomic server-side contributions with idempotency protection. |
+| **Security & Data Integrity** | Hardened `firebase/firestore.rules` & `firebase/storage.rules`: clients cannot write `wallets`, `transactions`, `idempotencyKeys`, `groupCollections`, or `paymentRequests`, and cannot enumerate `users` or `publicProfiles`. |
 
 ---
 
@@ -101,8 +100,8 @@ Generated outputs:
 
 ## Manual Verification Guide (Two Accounts / Devices)
 
-1. **Demo Credit & Ledger**: Register User A on Device 1 and User B on Device 2 -> confirm both receive `₹5,000.00` once with a `DEMO_CREDIT` ledger entry, and logging out/in or reinstalling does not double-credit.
-2. **Notifications**: Use the **Notification Diagnostics** icon (`Notifications` screen) to confirm all 5 channels are `High (Heads-up enabled)` and test heads-up pop-up delivery in foreground, background, and terminated states.
+1. **Demo Credit & Ledger**: Register User A on Device 1 and User B on Device 2 -> confirm both receive `₹10,000.00` once with a `DEMO_CREDIT` ledger entry, and logging out/in or reinstalling does not double-credit.
+2. **Notifications**: Use the **Notification Diagnostics** icon (`Notifications` screen) to confirm all 6 channels are `High (Heads-up enabled)` and test heads-up pop-up delivery in foreground, background, and terminated states.
 3. **Private Chat & Read Receipts**: Send a message from User A -> verify single grey tick on Device 1; wait without opening chat on Device 2 (remains single tick even after notification); open chat on Device 2 -> verify double coloured ticks on Device 1.
 4. **Group Chat & QR Payment Request**: Create a group in **Contacts**, tap the QR icon in Group Chat, create both **Equal Split** and **Flexible Contribution** requests, verify the 10-minute countdown timer, scan the QR from Device 2 via **Scan & Pay**, confirm payment, and verify real-time participant status (`Paid`) + creator notification.
 5. **Expiry & Retention**: Verify requests reject payments after 10 minutes (`Expired`), and verify chat messages carry a 15-day `expiresAt` while `transactions/` remain permanent.

@@ -73,7 +73,10 @@ fun ContactsScreen(
     var selectedGroupMembers by remember { mutableStateOf(setOf<String>()) }
     var selectedProfileUser by remember { mutableStateOf<UserProfile?>(null) }
 
-    val users = (state as? com.connectpay.app.core.common.UiState.Success)?.data?.users.orEmpty()
+    val uiData = (state as? com.connectpay.app.core.common.UiState.Success)?.data
+    val groupMemberCandidates = remember(uiData?.users, uiData?.exactSearchMatch) {
+        (uiData?.users.orEmpty() + listOfNotNull(uiData?.exactSearchMatch)).distinctBy { it.uid }
+    }
 
     Scaffold(
         modifier = modifier,
@@ -81,7 +84,7 @@ fun ContactsScreen(
             ConnectPayTopBar(
                 title = "Contacts",
                 actions = {
-                    if (users.isNotEmpty()) {
+                    if (groupMemberCandidates.isNotEmpty()) {
                         IconButton(onClick = { showCreateGroupDialog = true }) {
                             Icon(Icons.Default.GroupAdd, contentDescription = "Create Group Chat")
                         }
@@ -392,7 +395,7 @@ fun ContactsScreen(
                     )
                     Text("Select members", style = MaterialTheme.typography.labelLarge)
                     LazyColumn(modifier = Modifier.heightIn(max = 240.dp)) {
-                        items(users, key = { it.uid }) { user ->
+                        items(groupMemberCandidates, key = { it.uid }) { user ->
                             val checked = user.uid in selectedGroupMembers
                             Row(
                                 modifier = Modifier

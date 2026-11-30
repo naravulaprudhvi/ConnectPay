@@ -103,6 +103,7 @@ export async function processTransactionNotification(
         kind: "DEMO_CREDIT",
         counterpartyName: "ConnectPay",
         amountMinor,
+        recipientUid: receiverId,
       }),
     });
   } else if (
@@ -135,6 +136,7 @@ export async function processTransactionNotification(
           counterpartyName: creatorName,
           amountMinor,
           requestId,
+          recipientUid: senderId,
         }),
       });
     }
@@ -150,6 +152,7 @@ export async function processTransactionNotification(
         counterpartyName: payerName,
         amountMinor,
         requestId,
+        recipientUid: receiverId,
       }),
     });
   } else if (type === "P2P_TRANSFER" || !type) {
@@ -172,6 +175,7 @@ export async function processTransactionNotification(
           counterpartyName: receiverName,
           amountMinor,
           reason: typeof data.failureReason === "string" ? data.failureReason : undefined,
+          recipientUid: senderId,
         }),
       });
     } else if (status === "completed" || status === "success") {
@@ -186,6 +190,7 @@ export async function processTransactionNotification(
             kind: "PAYMENT_SENT",
             counterpartyName: receiverName,
             amountMinor,
+            recipientUid: senderId,
           }),
         });
       }
@@ -199,6 +204,7 @@ export async function processTransactionNotification(
           kind: "MONEY_RECEIVED",
           counterpartyName: senderName,
           amountMinor,
+          recipientUid: receiverId,
         }),
       });
     }
@@ -662,6 +668,7 @@ export async function processPaymentRequestNotification(
                 data: {
                   type: eventType,
                   notificationId,
+                  recipientUid: uid,
                   requestId,
                   ...(conversationId ? { conversationId } : {}),
                   title,

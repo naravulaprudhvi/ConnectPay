@@ -381,8 +381,7 @@ class FirestoreChatRepository(
                     val unreadMap = convSnap.get("unreadCounts") as? Map<String, Any?>
                     val currentUnread = (unreadMap?.get(currentUserId) as? Number)?.toLong() ?: 0L
                     if (currentUnread > 0L) {
-                        val nextUnread = (currentUnread - newlyReadCount).coerceAtLeast(0L)
-                        tx.update(convRef, "unreadCounts.$currentUserId", nextUnread)
+                        tx.update(convRef, "unreadCounts.$currentUserId", 0L)
                     }
                 }
             }.await()

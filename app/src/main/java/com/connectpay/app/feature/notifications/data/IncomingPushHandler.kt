@@ -53,14 +53,27 @@ internal object IncomingPushHandler {
             return false
         }
 
-        // Never notify a user about their own message.
-        if (!currentUid.isNullOrBlank() && rawParsed.senderId == currentUid) {
-            Log.d(TAG, "Suppressed self-notification id=${rawParsed.notificationId}")
+        // Do not show account/chat pushes when signed out or meant for another signed-in account.
+        if (container != null && container.firebase.isConfigured && currentUid.isNullOrBlank()) {
+            Log.d(TAG, "Suppressed push while signed out id=${rawParsed.notificationId}")
+            return false
+        }
+        if (!rawParsed.recipientUid.isNullOrBlank() &&
+            !currentUid.isNullOrBlank() &&
+            rawParsed.recipientUid != currentUid
+        ) {
+            Log.d(TAG, "Suppressed cross-account notification id=${rawParsed.notificationId}")
             return false
         }
 
         val isChat = rawParsed.type == NotificationType.NEW_MESSAGE ||
             rawParsed.type == NotificationType.GROUP_MESSAGE
+
+        // Never notify a user about their own chat message.
+        if (isChat && !currentUid.isNullOrBlank() && rawParsed.senderId == currentUid) {
+            Log.d(TAG, "Suppressed self-notification id=${rawParsed.notificationId}")
+            return false
+        }
 
         // Mark message as DELIVERED on the recipient's device (even while backgrounded/screen off).
         if (isChat &&

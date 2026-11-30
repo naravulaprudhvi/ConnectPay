@@ -70,11 +70,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.connectpay.app.BuildConfig
 import com.connectpay.app.core.common.DateTimeFormatter
+import com.connectpay.app.core.common.MoneyFormatter
 import com.connectpay.app.core.common.UiState
 import com.connectpay.app.feature.chat.domain.model.ConversationType
 import com.connectpay.app.feature.home.domain.model.HomeDashboard
 import com.connectpay.app.feature.notifications.data.NotificationPermissionHelper
+import com.connectpay.app.feature.notifications.data.OneSignalManager
 import com.connectpay.app.ui.components.ConnectPayWordmark
 import com.connectpay.app.ui.components.SectionHeader
 import com.connectpay.app.ui.components.TransactionRow
@@ -86,6 +89,7 @@ import com.connectpay.app.ui.components.WalletBalanceCard
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
+    oneSignalManager: OneSignalManager? = null,
     onOpenNotifications: () -> Unit,
     onOpenTransactions: () -> Unit,
     onOpenSendMoney: () -> Unit,
@@ -135,6 +139,7 @@ fun HomeScreen(
         ) { dashboard ->
             HomeDashboardContent(
                 dashboard = dashboard,
+                oneSignalManager = oneSignalManager,
                 onRetryWalletInit = viewModel::retryWalletInitialization,
                 onOpenSendMoney = onOpenSendMoney,
                 onOpenScanPay = onOpenScanPay,
@@ -149,6 +154,7 @@ fun HomeScreen(
 @Composable
 private fun HomeDashboardContent(
     dashboard: HomeDashboard,
+    oneSignalManager: OneSignalManager?,
     onRetryWalletInit: () -> Unit,
     onOpenSendMoney: () -> Unit,
     onOpenScanPay: () -> Unit,
@@ -177,6 +183,7 @@ private fun HomeDashboardContent(
                 runtimeNotifGranted = NotificationPermissionHelper.hasNotificationPermission(context)
                 systemNotifEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
                 canRequestRuntime = NotificationPermissionHelper.canRequestRuntimePermission(context)
+                oneSignalManager?.refreshStatus()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -187,6 +194,9 @@ private fun HomeDashboardContent(
     ) { granted ->
         runtimeNotifGranted = granted
         canRequestRuntime = NotificationPermissionHelper.canRequestRuntimePermission(context)
+        if (granted) {
+            oneSignalManager?.onOsPermissionGranted()
+        }
     }
 
     LazyColumn(
@@ -518,7 +528,7 @@ private fun HomeDashboardContent(
                             .padding(20.dp),
                     ) {
                         Text(
-                            text = "No transactions yet. Your initial ₹5,000 demo credit and transfers will appear here.",
+                            text = "No transactions yet. Your initial ${MoneyFormatter.format(BuildConfig.DEMO_STARTING_BALANCE_MINOR)} demo credit and transfers will appear here.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -108,6 +108,7 @@ export function buildMessageNotification(
       conversationId: input.conversationId,
       messageId: input.messageId,
       senderId: input.senderId,
+      recipientUid: input.receiverId,
       senderName: safeSenderName,
       groupTitle: safeGroupTitle,
       title,

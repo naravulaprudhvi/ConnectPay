@@ -96,6 +96,16 @@ class FirebaseAuthRepository(
             }
 
             val usernameLower = cleanName.lowercase(Locale.US)
+            val indexRef = firebase.firestore
+                .collection(FirestorePaths.PUBLIC_USERNAME_INDEX)
+                .document(usernameLower)
+            val existingIndex = runCatching { indexRef.get().await() }.getOrNull()
+            val existingOwnerUid = existingIndex?.getString("uid")?.takeIf { it.isNotBlank() }
+            if (existingIndex?.exists() == true && existingOwnerUid != uid) {
+                runCatching { user.delete().await() }
+                throw IllegalStateException("That username is already taken. Please choose a different username.")
+            }
+
             val profile = mapOf(
                 "uid" to uid,
                 "username" to cleanName,

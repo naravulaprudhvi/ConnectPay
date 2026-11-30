@@ -124,4 +124,30 @@ class FcmDataPayloadParserTest {
         assertEquals(NotificationChannels.PAYMENT_REQUESTS, parsed?.channelId)
         assertEquals("req-abc", parsed?.requestId)
     }
+
+    @Test
+    fun `extracts senderId and recipientUid for self and cross-account filtering`() {
+        val parsed = FcmDataPayloadParser.parse(
+            data = mapOf(
+                "type" to "NEW_MESSAGE",
+                "notificationId" to "msg_9_bob",
+                "conversationId" to "alice_bob",
+                "messageId" to "msg_9",
+                "senderId" to "alice",
+                "recipientUid" to "bob",
+                "senderName" to "Alice",
+                "title" to "Alice",
+                "body" to "Alice: Hi Bob!",
+            ),
+            settings = UserSettings(
+                messageNotificationsEnabled = true,
+                showMessagePreviewInNotifications = true,
+            ),
+        )
+
+        assertNotNull(parsed)
+        assertEquals("alice", parsed?.senderId)
+        assertEquals("bob", parsed?.recipientUid)
+        assertEquals("msg_9", parsed?.messageId)
+    }
 }

@@ -14,6 +14,7 @@ internal data class ParsedNotificationPayload(
     val conversationId: String?,
     val messageId: String?,
     val senderId: String?,
+    val recipientUid: String?,
     val senderName: String?,
     val groupTitle: String?,
     val unreadCount: Int?,
@@ -97,6 +98,7 @@ internal object FcmDataPayloadParser {
             messageId = data["messageId"]?.takeIf { it.isNotBlank() },
             senderId = data["senderId"]?.takeIf { it.isNotBlank() }
                 ?: data["relatedUserId"]?.takeIf { it.isNotBlank() },
+            recipientUid = data["recipientUid"]?.takeIf { it.isNotBlank() },
             senderName = senderName,
             groupTitle = groupTitle,
             unreadCount = unreadCount,

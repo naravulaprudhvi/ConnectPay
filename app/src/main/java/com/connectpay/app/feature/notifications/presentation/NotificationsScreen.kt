@@ -119,6 +119,7 @@ fun NotificationsScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasPermission = NotificationPermissionHelper.hasNotificationPermission(context)
                 canAskRuntime = NotificationPermissionHelper.canRequestRuntimePermission(context)
+                oneSignalManager?.refreshStatus()
                 diagRefreshTrigger++
             }
         }
@@ -131,6 +132,9 @@ fun NotificationsScreen(
     ) { granted ->
         hasPermission = granted
         canAskRuntime = NotificationPermissionHelper.canRequestRuntimePermission(context)
+        if (granted) {
+            oneSignalManager?.onOsPermissionGranted()
+        }
         diagRefreshTrigger++
     }
 

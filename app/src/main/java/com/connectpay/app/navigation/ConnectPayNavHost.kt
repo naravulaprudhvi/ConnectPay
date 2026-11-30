@@ -132,6 +132,7 @@ fun ConnectPayNavHost(
             val uid = container.authRepository.currentUserId
             if (uid != null && lastSyncedUid != uid) {
                 lastSyncedUid = uid
+                container.notificationBackendClient.warmUpBackendAsync()
                 container.fcmTokenManager.syncCurrentToken(uid)
                 container.oneSignalManager.bindAuthenticatedUser(uid)
                 container.chatSyncCoordinator.startForUser(uid)
@@ -283,6 +284,7 @@ fun ConnectPayNavHost(
                 )
                 HomeScreen(
                     viewModel = homeViewModel,
+                    oneSignalManager = container.oneSignalManager,
                     onOpenNotifications = { navController.navigate(Routes.NOTIFICATIONS) },
                     onOpenTransactions = { navController.navigate(Routes.TRANSACTIONS) },
                     onOpenSendMoney = { navController.navigate(Routes.sendMoney()) },

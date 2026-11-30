@@ -184,6 +184,7 @@ export function buildChatNotificationPayload(input: ChatPayloadBuildInput): Buil
       conversationId: input.conversationId,
       messageId: input.messageId,
       senderId: input.senderId,
+      recipientUid: input.receiverId,
       senderName: safeSenderName,
       groupTitle: safeGroupTitle,
       isGroup: String(isGroup),
@@ -265,9 +266,13 @@ export function buildPaymentNotificationPayload(params: {
   amountMinor: number;
   reason?: string;
   requestId?: string;
+  recipientUid?: string;
 }): BuiltPaymentNotification {
   const formatted = formatMinorInr(params.amountMinor);
   const safeName = params.counterpartyName.trim() || "ConnectPay User";
+  const recipientEntry: Record<string, string> = params.recipientUid
+    ? { recipientUid: params.recipientUid }
+    : {};
 
   if (params.kind === "PAYMENT_REQUEST_PAID") {
     const notificationId = `req_paid_${params.requestId || params.transactionId}_${params.transactionId}_creator`;
@@ -284,6 +289,7 @@ export function buildPaymentNotificationPayload(params: {
         type: "PAYMENT_REQUEST_PAID",
         notificationId,
         transactionId: params.transactionId,
+        ...recipientEntry,
         ...(params.requestId ? { requestId: params.requestId } : {}),
         title,
         body,
@@ -307,6 +313,7 @@ export function buildPaymentNotificationPayload(params: {
         type: "MONEY_RECEIVED",
         notificationId,
         transactionId: params.transactionId,
+        ...recipientEntry,
         title,
         body,
         channelId: CHANNEL_PAYMENTS,
@@ -329,6 +336,7 @@ export function buildPaymentNotificationPayload(params: {
         type: "PAYMENT_SENT",
         notificationId,
         transactionId: params.transactionId,
+        ...recipientEntry,
         title,
         body,
         channelId: CHANNEL_PAYMENTS,
@@ -351,6 +359,7 @@ export function buildPaymentNotificationPayload(params: {
         type: "PAYMENT_FAILED",
         notificationId,
         transactionId: params.transactionId,
+        ...recipientEntry,
         title,
         body,
         channelId: CHANNEL_PAYMENTS,
@@ -372,6 +381,7 @@ export function buildPaymentNotificationPayload(params: {
       type: "ACCOUNT_ACTIVITY",
       notificationId,
       transactionId: params.transactionId,
+      ...recipientEntry,
       title,
       body,
       channelId: CHANNEL_ACCOUNT,

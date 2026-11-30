@@ -75,6 +75,16 @@ class OneSignalManager(
     private val lifecycleListener = object : INotificationLifecycleListener {
         override fun onWillDisplay(event: INotificationWillDisplayEvent) {
             val additionalData = event.notification.additionalData
+            val boundUid = _status.value.boundUserId
+            val targetUid = additionalData
+                ?.optString("recipientUid", "")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            if (!targetUid.isNullOrBlank() && !boundUid.isNullOrBlank() && targetUid != boundUid) {
+                event.preventDefault()
+                Log.d(TAG, "Suppressed foreground OneSignal notification for another user")
+                return
+            }
             val conversationId = additionalData
                 ?.optString("conversationId", "")
                 ?.trim()
@@ -90,6 +100,20 @@ class OneSignalManager(
                 ?.takeIf { it.isNotEmpty() }
             val type = rawType?.let {
                 runCatching { NotificationType.valueOf(it.uppercase(Locale.US)) }.getOrNull()
+            }
+
+            if ((type == NotificationType.NEW_MESSAGE || type == NotificationType.GROUP_MESSAGE) &&
+                !boundUid.isNullOrBlank()
+            ) {
+                val senderId = additionalData
+                    ?.optString("senderId", "")
+                    ?.trim()
+                    ?.ifEmpty { additionalData.optString("relatedUserId", "").trim() }
+                if (!senderId.isNullOrBlank() && senderId == boundUid) {
+                    event.preventDefault()
+                    Log.d(TAG, "Suppressed foreground OneSignal self-notification")
+                    return
+                }
             }
 
             if (type != null) {
@@ -194,6 +218,20 @@ class OneSignalManager(
         }.onFailure { err ->
             Log.w(TAG, "Failed updating OneSignal push opt-in=$optIn: ${err.message}")
         }
+    }
+
+    fun onOsPermissionGranted() {
+        if (!initialized.get()) return
+        runCatching {
+            OneSignal.User.pushSubscription.optIn()
+            refreshStatusSnapshot()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed syncing OneSignal permission opt-in: ${err.message}")
+        }
+    }
+
+    fun refreshStatus() {
+        refreshStatusSnapshot()
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

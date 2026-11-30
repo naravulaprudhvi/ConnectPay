@@ -52,6 +52,35 @@ class NotificationBackendClient(
 
     private val backgroundScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val inFlightMessageIds = Collections.synchronizedSet(HashSet<String>())
+    @Volatile
+    private var warmUpAttempted = false
+
+    /**
+     * Fires a best-effort non-blocking `/health` ping so Render Free Tier wakes up
+     * early when a signed-in session opens, reducing cold-start latency for chats & transfers.
+     */
+    fun warmUpBackendAsync() {
+        val healthUrl = normalizedHealthUrl() ?: return
+        if (warmUpAttempted) return
+        warmUpAttempted = true
+        backgroundScope.launch {
+            runCatching {
+                val connection = (URL(healthUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                }
+                try {
+                    connection.responseCode
+                } finally {
+                    connection.disconnect()
+                }
+            }.onFailure { err ->
+                warmUpAttempted = false
+                Log.d(TAG, "Backend warm-up ping deferred: ${err.javaClass.simpleName}")
+            }
+        }
+    }
 
     /**
      * Triggers chat push delivery asynchronously after Firestore write succeeds.
@@ -137,7 +166,7 @@ class NotificationBackendClient(
         false
     }
 
-    private fun normalizedEndpointUrl(): String? {
+    private fun normalizedBaseUrl(): String? {
         val trimmed = baseUrl.trim().trimEnd('/')
         if (trimmed.isBlank()) return null
         val isHttps = trimmed.startsWith("https://", ignoreCase = true)
@@ -148,14 +177,21 @@ class NotificationBackendClient(
             }
             return null
         }
-        return "$trimmed$CHAT_MESSAGE_PATH"
+        return trimmed
     }
+
+    private fun normalizedEndpointUrl(): String? =
+        normalizedBaseUrl()?.let { "$it$CHAT_MESSAGE_PATH" }
+
+    private fun normalizedHealthUrl(): String? =
+        normalizedBaseUrl()?.let { "$it$HEALTH_PATH" }
 
     internal companion object {
         const val TAG = "ConnectPayNotifApi"
         const val CHAT_MESSAGE_PATH = "/api/notifications/chat-message"
-        const val CONNECT_TIMEOUT_MS = 15_000
-        const val READ_TIMEOUT_MS = 30_000
+        const val HEALTH_PATH = "/health"
+        const val CONNECT_TIMEOUT_MS = 25_000
+        const val READ_TIMEOUT_MS = 45_000
         const val RETRY_DELAY_MILLIS = 1_500L
 
         internal fun buildChatMessageJson(conversationId: String, messageId: String): String =

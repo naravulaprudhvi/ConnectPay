@@ -213,12 +213,16 @@ class ChatViewModel(
                                 messageIds = toMarkRead,
                                 currentUserId = currentUid,
                                 isGroup = isGroup,
-                            )
+                            ).onFailure {
+                                markedReadMessageIds.removeAll(toMarkRead.toSet())
+                                clearedStaleUnread = false
+                            }
                         }
                     } else if (!clearedStaleUnread && (conv?.unreadCountFor(currentUid) ?: 0) > 0) {
                         clearedStaleUnread = true
                         launch {
                             chatRepository.clearUnreadCount(conversationId, currentUid)
+                                .onFailure { clearedStaleUnread = false }
                         }
                     }
                 } else {
@@ -245,7 +249,9 @@ class ChatViewModel(
                                 messageIds = toMarkDelivered,
                                 currentUserId = currentUid,
                                 isGroup = isGroup,
-                            )
+                            ).onFailure {
+                                markedDeliveredMessageIds.removeAll(toMarkDelivered.toSet())
+                            }
                         }
                     }
                 }

@@ -219,6 +219,7 @@ export async function dispatchPaymentSuccessNotifications(
       ? sendMulticastPush(payload.senderId, senderTokensSnap.docs, senderTitle, senderBody, {
           type: "PAYMENT_SENT",
           notificationId: senderNotifId,
+          recipientUid: payload.senderId,
           transactionId: payload.transactionId,
           title: senderTitle,
           body: senderBody,
@@ -229,6 +230,7 @@ export async function dispatchPaymentSuccessNotifications(
       ? sendMulticastPush(payload.receiverId, receiverTokensSnap.docs, receiverTitle, receiverBody, {
           type: "MONEY_RECEIVED",
           notificationId: receiverNotifId,
+          recipientUid: payload.receiverId,
           transactionId: payload.transactionId,
           title: receiverTitle,
           body: receiverBody,
@@ -265,6 +267,7 @@ export async function dispatchPaymentFailedNotification(
   await sendMulticastPush(payload.senderId, senderTokensSnap.docs, title, body, {
     type: "PAYMENT_FAILED",
     notificationId: notifId,
+    recipientUid: payload.senderId,
     title,
     body,
     channelId: "connectpay_payments_v2",
@@ -298,6 +301,7 @@ export async function dispatchGroupRequestCreatedNotifications(
           await sendMulticastPush(uid, tokensSnap.docs, title, body, {
             type: "PAYMENT_REQUEST_CREATED",
             notificationId: notifId,
+            recipientUid: uid,
             requestId: payload.requestId,
             conversationId: payload.conversationId,
             title,
@@ -356,6 +360,7 @@ export async function dispatchGroupRequestPaidNotifications(
       ? sendMulticastPush(payload.creatorId, creatorTokensSnap.docs, creatorTitle, creatorBody, {
           type: "PAYMENT_REQUEST_PAID",
           notificationId: creatorNotifId,
+          recipientUid: payload.creatorId,
           requestId: payload.requestId,
           conversationId: payload.conversationId,
           transactionId: payload.transactionId,
@@ -368,6 +373,7 @@ export async function dispatchGroupRequestPaidNotifications(
       ? sendMulticastPush(payload.payerId, payerTokensSnap.docs, payerTitle, payerBody, {
           type: "PAYMENT_SENT",
           notificationId: payerNotifId,
+          recipientUid: payload.payerId,
           requestId: payload.requestId,
           conversationId: payload.conversationId,
           transactionId: payload.transactionId,
@@ -405,6 +411,7 @@ export async function dispatchGroupRequestExpiredNotifications(
         await sendMulticastPush(uid, tokensSnap.docs, title, body, {
           type: "PAYMENT_REQUEST_EXPIRED",
           notificationId: notifId,
+          recipientUid: uid,
           requestId: payload.requestId,
           conversationId: payload.conversationId,
           title,
@@ -443,6 +450,7 @@ export async function dispatchAccountActivityNotification(
   await sendMulticastPush(payload.uid, tokensSnap.docs, payload.title, payload.body, {
     type: "ACCOUNT_ACTIVITY",
     notificationId: payload.activityId,
+    recipientUid: payload.uid,
     title: payload.title,
     body: payload.body,
     channelId: "connectpay_account_v2",

@@ -210,6 +210,7 @@ export function buildOneSignalNotificationRequest(
   const data: Record<string, string> = {
     notificationId: input.notificationId,
     type: input.type,
+    recipientUid: recipient,
     title: safeTitle,
     body: safeMessage,
     channelId,

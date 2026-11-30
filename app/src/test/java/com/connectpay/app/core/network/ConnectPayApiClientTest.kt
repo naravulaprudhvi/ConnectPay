@@ -8,6 +8,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.IOException
 
 class ConnectPayApiClientTest {
 
@@ -72,6 +73,63 @@ class ConnectPayApiClientTest {
             fail("Expected ConnectPayApiException on HTTP 403")
         } catch (ex: ConnectPayApiException) {
             assertEquals(403, ex.statusCode)
+        }
+    }
+
+    @Test
+    fun `retries once on transient 503 or network IOException during Render cold start`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var attempts = 0
+        val coldStartClient = ConnectPayApiClient(
+            baseUrl = "https://connectpay.onrender.com",
+            isDebugBuild = false,
+            ioDispatcher = dispatcher,
+            retryDelayMillis = 0L,
+            tokenProvider = { "valid-token" },
+            transport = { _, _, _ ->
+                attempts += 1
+                if (attempts == 1) {
+                    throw IOException("Simulated Render cold start timeout")
+                }
+                ApiHttpResponse(200, """{"ok":true,"credited":true}""")
+            },
+        )
+
+        coldStartClient.postJsonString("/api/wallet/ensure", "{}")
+        assertEquals(2, attempts)
+
+        var statusAttempts = 0
+        val retrying503Client = ConnectPayApiClient(
+            baseUrl = "https://connectpay.onrender.com",
+            isDebugBuild = false,
+            ioDispatcher = dispatcher,
+            retryDelayMillis = 0L,
+            tokenProvider = { "valid-token" },
+            transport = { _, _, _ ->
+                statusAttempts += 1
+                if (statusAttempts == 1) {
+                    ApiHttpResponse(503, """{"error":"Service temporarily unavailable"}""")
+                } else {
+                    ApiHttpResponse(200, """{"ok":true,"found":false}""")
+                }
+            },
+        )
+        retrying503Client.postJsonString("/api/users/lookup", """{"query":"alice"}""")
+        assertEquals(2, statusAttempts)
+
+        val failingTimeoutClient = ConnectPayApiClient(
+            baseUrl = "https://connectpay.onrender.com",
+            isDebugBuild = false,
+            ioDispatcher = dispatcher,
+            retryDelayMillis = 0L,
+            tokenProvider = { "valid-token" },
+            transport = { _, _, _ -> throw IOException("Cold start timeout") },
+        )
+        try {
+            failingTimeoutClient.postJsonString("/api/wallet/ensure", "{}")
+            fail("Expected ConnectPayApiException after retry exhaustion")
+        } catch (ex: ConnectPayApiException) {
+            assertEquals(504, ex.statusCode)
         }
     }
 }

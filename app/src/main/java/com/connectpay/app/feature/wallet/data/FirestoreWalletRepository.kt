@@ -7,17 +7,26 @@ import com.connectpay.app.core.firebase.FunctionNames
 import com.connectpay.app.core.network.ConnectPayApiClient
 import com.connectpay.app.feature.wallet.domain.WalletRepository
 import com.connectpay.app.feature.wallet.domain.model.Wallet
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
+import java.util.Collections
 
 class FirestoreWalletRepository(
     private val firebase: FirebaseProvider,
     private val apiClient: ConnectPayApiClient? = null,
 ) : WalletRepository {
+
+    private val ensureMutex = Mutex()
+    private val ensuredUids = Collections.synchronizedSet(HashSet<String>())
+    private var inFlightEnsureUid: String? = null
+    private var inFlightEnsureDeferred: CompletableDeferred<Result<Unit>>? = null
 
     override fun observeWallet(userId: String): Flow<Wallet?> {
         if (!firebase.isConfigured) return flowOf(null)
@@ -54,28 +63,64 @@ class FirestoreWalletRepository(
         }
     }
 
-    override suspend fun ensureWallet(): Result<Unit> = suspendRunCatching {
-        if (!firebase.isConfigured) return@suspendRunCatching Unit
-        if (apiClient?.isConfigured == true) {
-            apiClient.postJson("/api/wallet/ensure", JSONObject())
-            return@suspendRunCatching Unit
-        }
-        try {
-            firebase.functions
-                .getHttpsCallable(FunctionNames.ENSURE_WALLET)
-                .call()
-                .await()
-        } catch (e: Exception) {
-            val msg = e.message ?: e.localizedMessage ?: ""
-            if (msg.contains("NOT_FOUND", ignoreCase = true) || msg.contains("404", ignoreCase = true)) {
-                throw IllegalStateException(
-                    "Wallet backend endpoint is unavailable. Set NOTIFICATION_BACKEND_URL in local.properties to your Render server (or deploy Firebase Functions) and rebuild.",
-                    e,
-                )
+    override suspend fun ensureWallet(): Result<Unit> {
+        if (!firebase.isConfigured) return Result.success(Unit)
+        val uid = firebase.auth.currentUser?.uid ?: return Result.success(Unit)
+        if (uid in ensuredUids) return Result.success(Unit)
+
+        var isOwner = false
+        val deferred = ensureMutex.withLock {
+            if (uid in ensuredUids) return Result.success(Unit)
+            val existing = inFlightEnsureDeferred
+            if (existing != null && inFlightEnsureUid == uid) {
+                existing
+            } else {
+                isOwner = true
+                CompletableDeferred<Result<Unit>>().also {
+                    inFlightEnsureUid = uid
+                    inFlightEnsureDeferred = it
+                }
             }
-            throw e
         }
-        Unit
+
+        if (!isOwner) {
+            return deferred.await()
+        }
+
+        val outcome = suspendRunCatching {
+            if (apiClient?.isConfigured == true) {
+                apiClient.postJson("/api/wallet/ensure", JSONObject())
+            } else {
+                try {
+                    firebase.functions
+                        .getHttpsCallable(FunctionNames.ENSURE_WALLET)
+                        .call()
+                        .await()
+                } catch (e: Exception) {
+                    val msg = e.message ?: e.localizedMessage ?: ""
+                    if (msg.contains("NOT_FOUND", ignoreCase = true) || msg.contains("404", ignoreCase = true)) {
+                        throw IllegalStateException(
+                            "Wallet backend endpoint is unavailable. Set NOTIFICATION_BACKEND_URL in local.properties to your Render server (or deploy Firebase Functions) and rebuild.",
+                            e,
+                        )
+                    }
+                    throw e
+                }
+            }
+            Unit
+        }
+
+        ensureMutex.withLock {
+            if (outcome.isSuccess) {
+                ensuredUids.add(uid)
+            }
+            if (inFlightEnsureDeferred === deferred) {
+                inFlightEnsureUid = null
+                inFlightEnsureDeferred = null
+            }
+        }
+        deferred.complete(outcome)
+        return outcome
     }
 
     override suspend fun transfer(

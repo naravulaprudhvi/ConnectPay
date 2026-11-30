@@ -28,6 +28,7 @@ class FirestoreUserRepository(
 ) : UserRepository {
 
     private val cache = ConcurrentHashMap<String, UserProfile>()
+    private val negativeCacheUntil = ConcurrentHashMap<String, Long>()
 
     override fun observeRegisteredUsers(excludeUid: String?): Flow<List<UserProfile>> =
         // Public directory listing is disabled; discovery goes only through server-side exact lookup.
@@ -60,14 +61,19 @@ class FirestoreUserRepository(
     override suspend fun getUsersByIds(uids: Set<String>): Map<String, UserProfile> {
         if (!firebase.isConfigured || uids.isEmpty()) return emptyMap()
         val selfUid = firebase.auth.currentUser?.uid
+        val now = System.currentTimeMillis()
         val result = mutableMapOf<String, UserProfile>()
         val missingFromCache = mutableListOf<String>()
         for (uid in uids) {
+            if (uid.isBlank() || uid in SYNTHETIC_SYSTEM_IDS) continue
             val cached = cache[uid]
             if (cached != null) {
                 result[uid] = if (uid == selfUid) cached else cached.copy(email = "")
             } else {
-                missingFromCache += uid
+                val negUntil = negativeCacheUntil[uid]
+                if (negUntil == null || negUntil <= now) {
+                    missingFromCache += uid
+                }
             }
         }
 
@@ -80,6 +86,7 @@ class FirestoreUserRepository(
             if (profile != null) {
                 val sanitized = if (profile.uid == selfUid) profile else profile.copy(email = "")
                 cache[sanitized.uid] = sanitized
+                negativeCacheUntil.remove(sanitized.uid)
                 result[sanitized.uid] = sanitized
             } else {
                 missingPublic += uid
@@ -92,7 +99,13 @@ class FirestoreUserRepository(
             fetched.forEach { (id, prof) ->
                 val sanitized = prof.copy(email = "")
                 cache[id] = sanitized
+                negativeCacheUntil.remove(id)
                 result[id] = sanitized
+            }
+            for (id in missingPublic) {
+                if (id !in fetched) {
+                    negativeCacheUntil[id] = now + NEGATIVE_CACHE_TTL_MS
+                }
             }
         }
         return result
@@ -323,5 +336,10 @@ class FirestoreUserRepository(
             )
             .await()
         Unit
+    }
+
+    private companion object {
+        const val NEGATIVE_CACHE_TTL_MS = 60_000L
+        val SYNTHETIC_SYSTEM_IDS = setOf("SYSTEM_DEMO", "SYSTEM", "GROUP_COLLECTION")
     }
 }

@@ -1,4 +1,4 @@
 # Copy values into local.properties (which is git-ignored) for local Android builds.
 # sdk.dir=C:\\Users\\<you>\\AppData\\Local\\Android\\Sdk
-# NOTIFICATION_BACKEND_URL=https://your-render-server.onrender.com
+# NOTIFICATION_BACKEND_URL=https://connectpay.onrender.com
 # ONESIGNAL_APP_ID=your-onesignal-app-uuid

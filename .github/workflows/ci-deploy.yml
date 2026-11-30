@@ -72,10 +72,12 @@ jobs:
         run: echo "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" | base64 -d > app/google-services.json
       - name: Run Android unit tests
         env:
+          NOTIFICATION_BACKEND_URL: ${{ secrets.NOTIFICATION_BACKEND_URL || 'https://connectpay.onrender.com' }}
           ONESIGNAL_APP_ID: ${{ secrets.ONESIGNAL_APP_ID || '' }}
         run: ./gradlew testDebugUnitTest --no-daemon
       - name: Build Debug APK
         env:
+          NOTIFICATION_BACKEND_URL: ${{ secrets.NOTIFICATION_BACKEND_URL || 'https://connectpay.onrender.com' }}
           ONESIGNAL_APP_ID: ${{ secrets.ONESIGNAL_APP_ID || '' }}
         run: ./gradlew assembleDebug --no-daemon
       - name: Upload Debug APK artifact

@@ -18,6 +18,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -117,10 +120,14 @@ fun ConnectPayNavHost(
         maybePromptBatteryOptimization()
     }
 
+    var lastSyncedUid by rememberSaveable { mutableStateOf<String?>(null) }
+
     // Sync FCM + OneSignal user identity, start conversation sync, request Android 13+ notification permission, and request battery exemption once when signed in.
     LaunchedEffect(sessionState) {
         if (sessionState == SessionState.SignedIn) {
-            container.authRepository.currentUserId?.let { uid ->
+            val uid = container.authRepository.currentUserId
+            if (uid != null && lastSyncedUid != uid) {
+                lastSyncedUid = uid
                 container.fcmTokenManager.syncCurrentToken(uid)
                 container.oneSignalManager.bindAuthenticatedUser(uid)
                 container.chatSyncCoordinator.startForUser(uid)
@@ -137,6 +144,8 @@ fun ConnectPayNavHost(
             } else {
                 maybePromptBatteryOptimization()
             }
+        } else if (sessionState == SessionState.SignedOut) {
+            lastSyncedUid = null
         }
     }
 

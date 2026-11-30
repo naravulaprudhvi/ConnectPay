@@ -4,9 +4,11 @@ import com.connectpay.app.BuildConfig
 import com.connectpay.app.core.firebase.FirebaseProvider
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.IOException
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -30,6 +32,7 @@ class ConnectPayApiClient(
     private val baseUrl: String = BuildConfig.NOTIFICATION_BACKEND_URL,
     private val isDebugBuild: Boolean = BuildConfig.DEBUG,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val retryDelayMillis: Long = DEFAULT_RETRY_DELAY_MS,
     private val tokenProvider: suspend (forceRefresh: Boolean) -> String? = { null },
     private val transport: suspend (url: String, idToken: String, payloadJson: String) -> ApiHttpResponse =
         ::defaultHttpPost,
@@ -41,6 +44,7 @@ class ConnectPayApiClient(
     ) : this(
         baseUrl = baseUrl,
         isDebugBuild = isDebugBuild,
+        retryDelayMillis = DEFAULT_RETRY_DELAY_MS,
         tokenProvider = { forceRefresh ->
             if (!firebase.isConfigured) {
                 null
@@ -62,25 +66,69 @@ class ConnectPayApiClient(
         val normalizedPath = if (path.startsWith("/")) path else "/$path"
         val endpoint = "$root$normalizedPath"
 
-        val initialToken = runCatching { tokenProvider(false) }.getOrNull()
+        var currentToken = runCatching { tokenProvider(false) }.getOrNull()
             ?: throw ConnectPayApiException(401, "Sign in to continue.")
 
-        var response = transport(endpoint, initialToken, payloadJson)
-        if (response.statusCode == 401) {
-            val refreshed = runCatching { tokenProvider(true) }.getOrNull()
-            if (!refreshed.isNullOrBlank()) {
-                response = transport(endpoint, refreshed, payloadJson)
+        var lastResponse: ApiHttpResponse? = null
+        var lastNetworkError: IOException? = null
+
+        for (attempt in 1..MAX_ATTEMPTS) {
+            lastNetworkError = null
+            val attemptResponse = try {
+                transport(endpoint, currentToken, payloadJson)
+            } catch (io: IOException) {
+                lastNetworkError = io
+                null
+            }
+
+            if (attemptResponse != null) {
+                var effectiveResponse = attemptResponse
+                if (effectiveResponse.statusCode == 401) {
+                    val refreshed = runCatching { tokenProvider(true) }.getOrNull()
+                    if (!refreshed.isNullOrBlank()) {
+                        currentToken = refreshed
+                        effectiveResponse = try {
+                            transport(endpoint, currentToken, payloadJson)
+                        } catch (io: IOException) {
+                            lastNetworkError = io
+                            null
+                        } ?: continue
+                    }
+                }
+
+                lastResponse = effectiveResponse
+                if (effectiveResponse.statusCode in 200..299) {
+                    return@withContext runCatching { JSONObject(effectiveResponse.body) }.getOrNull() ?: JSONObject()
+                }
+                if (attempt < MAX_ATTEMPTS && isTransientStatusCode(effectiveResponse.statusCode)) {
+                    if (retryDelayMillis > 0L) delay(retryDelayMillis)
+                    continue
+                }
+                break
+            }
+
+            if (attempt < MAX_ATTEMPTS && retryDelayMillis > 0L) {
+                delay(retryDelayMillis)
             }
         }
 
-        val json = runCatching { JSONObject(response.body) }.getOrNull()
-        if (response.statusCode !in 200..299) {
+        lastResponse?.let { response ->
+            val json = runCatching { JSONObject(response.body) }.getOrNull()
             val errMsg = json?.optString("error")?.takeIf { it.isNotBlank() }
                 ?: "Server returned HTTP ${response.statusCode}."
             throw ConnectPayApiException(response.statusCode, errMsg)
         }
-        json ?: JSONObject()
+
+        throw ConnectPayApiException(
+            504,
+            "Unable to reach ConnectPay backend (server may be waking up). Please retry.",
+        ).apply {
+            if (lastNetworkError != null) initCause(lastNetworkError)
+        }
     }
+
+    private fun isTransientStatusCode(statusCode: Int): Boolean =
+        statusCode == 429 || statusCode == 502 || statusCode == 503 || statusCode == 504
 
     private fun normalizedBaseUrl(): String? {
         val trimmed = baseUrl.trim().trimEnd('/')
@@ -91,8 +139,10 @@ class ConnectPayApiClient(
     }
 
     companion object {
-        private const val CONNECT_TIMEOUT_MS = 15_000
-        private const val READ_TIMEOUT_MS = 30_000
+        private const val CONNECT_TIMEOUT_MS = 25_000
+        private const val READ_TIMEOUT_MS = 45_000
+        private const val MAX_ATTEMPTS = 2
+        private const val DEFAULT_RETRY_DELAY_MS = 1_500L
 
         fun defaultHttpPost(endpointUrl: String, idToken: String, payloadJson: String): ApiHttpResponse {
             val connection = (URL(endpointUrl).openConnection() as HttpURLConnection).apply {

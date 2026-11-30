@@ -32,11 +32,13 @@ export function startFirestorePushListeners(options?: {
   db?: Firestore;
   messaging?: Messaging;
   catchUpWindowMs?: number;
+  recoveryIntervalMs?: number;
   ensureUserWallet?: (uid: string) => Promise<unknown>;
 }): FirestoreListenersController {
   const db = options?.db ?? getFirestore();
   const messaging = options?.messaging ?? getMessaging();
   const catchUpWindowMs = options?.catchUpWindowMs ?? DEFAULT_CATCHUP_WINDOW_MS;
+  const recoveryIntervalMs = options?.recoveryIntervalMs ?? (options?.db ? 0 : 60_000);
   const serviceDeps: NotificationServiceDeps = { db, messaging };
   const ensureUserWallet =
     options?.ensureUserWallet ??
@@ -291,10 +293,21 @@ export function startFirestorePushListeners(options?: {
   status.active = true;
   void runCatchUp();
 
+  const recoveryTimer =
+    recoveryIntervalMs > 0
+      ? setInterval(() => {
+          void runCatchUp();
+        }, recoveryIntervalMs)
+      : null;
+  recoveryTimer?.unref();
+
   return {
     getStatus: () => ({ ...status }),
     runCatchUp,
     stop: () => {
+      if (recoveryTimer) {
+        clearInterval(recoveryTimer);
+      }
       unsubConversations();
       unsubTransactions();
       unsubPaymentRequests();

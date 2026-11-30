@@ -52,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,9 +64,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.connectpay.app.core.common.DateTimeFormatter
@@ -73,6 +78,7 @@ import com.connectpay.app.core.common.MoneyFormatter
 import com.connectpay.app.core.common.UiState
 import com.connectpay.app.feature.chat.domain.model.Message
 import com.connectpay.app.feature.chat.domain.model.MessageStatus
+import com.connectpay.app.feature.notifications.data.NotificationHelper
 import com.connectpay.app.feature.requests.domain.model.GroupPaymentRequest
 import com.connectpay.app.feature.requests.domain.model.RequestStatus
 import com.connectpay.app.ui.components.ConnectPayTopBar
@@ -93,6 +99,26 @@ fun ChatScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val data = (state as? UiState.Success)?.data
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, data?.conversationId) {
+        val cid = data?.conversationId
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.setConversationVisible(true)
+                    if (!cid.isNullOrBlank()) {
+                        NotificationHelper.cancelConversationNotifications(context, cid)
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> viewModel.setConversationVisible(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val topBarTitle = when {
         data == null -> "Chat"
         data.isGroup -> data.conversation?.title ?: "Group Chat"
@@ -562,25 +588,46 @@ private fun MessageBubble(
                     if (isMine) {
                         if (isGroup) {
                             val readByOthers = message.readBy.keys.count { it != message.senderId }
-                            if (readByOthers > 0) {
-                                Icon(
-                                    imageVector = Icons.Default.DoneAll,
-                                    contentDescription = "Read by $readByOthers",
-                                    tint = Color(0xFF38BDF8),
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = "$readByOthers/$groupOtherCount",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = contentColor.copy(alpha = 0.8f),
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = "Sent",
-                                    tint = contentColor.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(14.dp),
-                                )
+                            val deliveredByOthers = message.deliveredBy.keys.count { it != message.senderId }
+                            when {
+                                readByOthers >= groupOtherCount -> {
+                                    Icon(
+                                        imageVector = Icons.Default.DoneAll,
+                                        contentDescription = "Read by all",
+                                        tint = Color(0xFF38BDF8),
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    if (groupOtherCount > 1) {
+                                        Text(
+                                            text = "$readByOthers/$groupOtherCount",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = contentColor.copy(alpha = 0.8f),
+                                        )
+                                    }
+                                }
+                                readByOthers > 0 || deliveredByOthers > 0 -> {
+                                    Icon(
+                                        imageVector = Icons.Default.DoneAll,
+                                        contentDescription = "Delivered",
+                                        tint = contentColor.copy(alpha = 0.72f),
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    if (readByOthers > 0) {
+                                        Text(
+                                            text = "$readByOthers/$groupOtherCount",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = contentColor.copy(alpha = 0.8f),
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Sent",
+                                        tint = contentColor.copy(alpha = 0.72f),
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
                             }
                         } else {
                             MessageStatusIcon(status = message.status, tint = contentColor)
@@ -601,10 +648,16 @@ private fun MessageStatusIcon(status: MessageStatus, tint: Color) {
             tint = Color(0xFF38BDF8),
             modifier = Modifier.size(15.dp),
         )
-        MessageStatus.SENT, MessageStatus.DELIVERED -> Icon(
+        MessageStatus.DELIVERED -> Icon(
+            imageVector = Icons.Default.DoneAll,
+            contentDescription = "Delivered",
+            tint = tint.copy(alpha = 0.72f),
+            modifier = Modifier.size(15.dp),
+        )
+        MessageStatus.SENT -> Icon(
             imageVector = Icons.Default.Check,
             contentDescription = "Sent",
-            tint = tint.copy(alpha = 0.7f),
+            tint = tint.copy(alpha = 0.72f),
             modifier = Modifier.size(15.dp),
         )
     }

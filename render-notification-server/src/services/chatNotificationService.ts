@@ -199,6 +199,13 @@ export async function processChatMessageNotification(
             : receiverDoc.get("messageNotificationsEnabled") !== false;
         const showPreview = receiverDoc.get("showMessagePreviewInNotifications") === true;
 
+        const rawUnreadCounts = convSnap.get("unreadCounts") as Record<string, unknown> | undefined;
+        const rawUnread =
+          rawUnreadCounts && typeof rawUnreadCounts[receiverId] === "number"
+            ? Number(rawUnreadCounts[receiverId])
+            : 1;
+        const unreadCount = Number.isFinite(rawUnread) && rawUnread > 0 ? Math.round(rawUnread) : 1;
+
         const built = buildChatNotificationPayload({
           conversationId,
           conversationType: convType,
@@ -210,6 +217,7 @@ export async function processChatMessageNotification(
           content,
           hasImage,
           showPreview,
+          unreadCount,
         });
 
         await ensureInAppNotificationCreated(db, receiverId, built.notificationId, {
@@ -240,6 +248,10 @@ export async function processChatMessageNotification(
             relevantUserId: messageSenderId,
             relatedId: conversationId,
             conversationId,
+            messageId,
+            senderName,
+            groupTitle,
+            unreadCount,
             deepLink: `connectpay://chat/${encodeURIComponent(conversationId)}`,
           },
           { db, ...(deps?.oneSignalDeps ?? {}) }

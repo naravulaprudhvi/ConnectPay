@@ -22,6 +22,8 @@ import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -139,6 +141,7 @@ fun ContactsScreen(
                         items(data.users, key = { it.uid }) { user ->
                             ContactCard(
                                 user = user,
+                                unreadCount = data.unreadByUserId[user.uid] ?: 0,
                                 isOpeningChat = data.openingChatUserId == user.uid,
                                 onChat = { viewModel.openChatWith(user, onOpenChat) },
                                 onPay = { onSendMoney(user.uid) },
@@ -220,6 +223,7 @@ fun ContactsScreen(
 @Composable
 private fun ContactCard(
     user: UserProfile,
+    unreadCount: Int,
     isOpeningChat: Boolean,
     onChat: () -> Unit,
     onPay: () -> Unit,
@@ -253,11 +257,21 @@ private fun ContactCard(
                 )
             }
             Spacer(Modifier.width(8.dp))
-            FilledTonalIconButton(onClick = onChat, enabled = !isOpeningChat) {
-                if (isOpeningChat) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Chat with ${user.username}")
+            BadgedBox(
+                badge = {
+                    if (unreadCount > 0) {
+                        Badge {
+                            Text(if (unreadCount > 99) "99+" else unreadCount.toString())
+                        }
+                    }
+                },
+            ) {
+                FilledTonalIconButton(onClick = onChat, enabled = !isOpeningChat) {
+                    if (isOpeningChat) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Chat with ${user.username}")
+                    }
                 }
             }
             Spacer(Modifier.width(6.dp))

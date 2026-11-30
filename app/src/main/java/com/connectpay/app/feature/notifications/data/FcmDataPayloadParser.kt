@@ -12,12 +12,17 @@ internal data class ParsedNotificationPayload(
     val body: String,
     val channelId: String,
     val conversationId: String?,
+    val messageId: String?,
+    val senderId: String?,
+    val senderName: String?,
+    val groupTitle: String?,
+    val unreadCount: Int?,
     val requestId: String?,
     val transactionId: String?,
 )
 
 /**
- * Parses high-priority FCM `data` payloads into local notification parameters
+ * Parses high-priority FCM / OneSignal `data` payloads into local notification parameters
  * while honoring user notification preferences and privacy-safe preview masking.
  */
 internal object FcmDataPayloadParser {
@@ -51,10 +56,11 @@ internal object FcmDataPayloadParser {
             ?: fallbackMessageId?.takeIf { it.isNotBlank() }
             ?: "fcm_$nowMillis"
 
-        val senderName = data["senderName"]?.takeIf { it.isNotBlank() } ?: "ConnectPay"
+        val senderName = data["senderName"]?.takeIf { it.isNotBlank() }
+        val safeSenderName = senderName ?: "ConnectPay"
         val title = data["title"]?.takeIf { it.isNotBlank() }
             ?: fallbackTitle?.takeIf { it.isNotBlank() }
-            ?: senderName
+            ?: safeSenderName
 
         val rawBody = data["body"]?.takeIf { it.isNotBlank() }
             ?: fallbackBody?.takeIf { it.isNotBlank() }
@@ -62,12 +68,13 @@ internal object FcmDataPayloadParser {
 
         val isChat = hasExplicitType &&
             (type == NotificationType.NEW_MESSAGE || type == NotificationType.GROUP_MESSAGE)
+        val groupTitle = data["groupTitle"]?.takeIf { it.isNotBlank() }
         val body = if (isChat && !settings.showMessagePreviewInNotifications) {
             if (type == NotificationType.GROUP_MESSAGE) {
-                val groupTitle = data["groupTitle"]?.takeIf { it.isNotBlank() } ?: "Group chat"
-                "New message in $groupTitle from $senderName"
+                val safeGroup = groupTitle ?: "Group chat"
+                "New message in $safeGroup from $safeSenderName"
             } else {
-                "$senderName sent you a new message"
+                "$safeSenderName sent you a new message"
             }
         } else {
             rawBody
@@ -77,6 +84,8 @@ internal object FcmDataPayloadParser {
             ?.takeIf { it in NotificationChannels.allChannelIds }
             ?: NotificationHelper.channelFor(type)
 
+        val unreadCount = data["unreadCount"]?.toIntOrNull()?.takeIf { it > 0 }
+
         return ParsedNotificationPayload(
             notificationId = notificationId,
             type = type,
@@ -85,6 +94,12 @@ internal object FcmDataPayloadParser {
             body = body,
             channelId = channelId,
             conversationId = data["conversationId"]?.takeIf { it.isNotBlank() },
+            messageId = data["messageId"]?.takeIf { it.isNotBlank() },
+            senderId = data["senderId"]?.takeIf { it.isNotBlank() }
+                ?: data["relatedUserId"]?.takeIf { it.isNotBlank() },
+            senderName = senderName,
+            groupTitle = groupTitle,
+            unreadCount = unreadCount,
             requestId = data["requestId"]?.takeIf { it.isNotBlank() },
             transactionId = data["transactionId"]?.takeIf { it.isNotBlank() },
         )

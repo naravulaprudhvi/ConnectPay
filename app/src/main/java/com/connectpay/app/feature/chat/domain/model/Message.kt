@@ -1,6 +1,12 @@
 package com.connectpay.app.feature.chat.domain.model
 
-enum class MessageStatus { SENT, DELIVERED, READ }
+enum class MessageStatus(val rank: Int) {
+    SENT(0),
+    DELIVERED(1),
+    READ(2);
+
+    fun canAdvanceTo(target: MessageStatus): Boolean = target.rank > rank
+}
 
 data class Message(
     val id: String,
@@ -10,8 +16,12 @@ data class Message(
     val content: String,
     /** Null while the server timestamp is still pending. */
     val sentAtMillis: Long?,
+    /** Server timestamp when recipient device received/acknowledged this message. */
+    val deliveredAtMillis: Long? = null,
     /** Server timestamp when recipient opened the conversation and read this message. */
     val readAtMillis: Long? = null,
+    /** Group delivery receipts keyed by recipient UID -> delivery timestamp millis. */
+    val deliveredBy: Map<String, Long> = emptyMap(),
     /** Group read receipts keyed by reader UID -> read timestamp millis. */
     val readBy: Map<String, Long> = emptyMap(),
     /** Stamped by the backend as sentAt + 15 days; clients must hide expired messages. */

@@ -110,13 +110,22 @@ class HomeViewModel(
                                 }
                             }
                             val users = userRepository.getUsersByIds(neededIds)
+                            val totalUnreadChats = conversations.sumOf { it.unreadCountFor(uid) }
+                            val displayConversations = conversations
+                                .sortedWith(
+                                    compareByDescending<com.connectpay.app.feature.chat.domain.model.Conversation> {
+                                        it.unreadCountFor(uid) > 0
+                                    }.thenByDescending { it.updatedAtMillis ?: 0L },
+                                )
+                                .take(10)
                             HomeDashboard(
                                 currentUser = profile,
-                                recentConversations = conversations.take(5),
+                                recentConversations = displayConversations,
                                 wallet = wallet,
                                 recentTransactions = transactions.take(5),
                                 userDirectory = users,
                                 unreadNotificationCount = notifications.count { !it.isRead },
+                                totalUnreadChatMessages = totalUnreadChats,
                                 isPreviewMode = false,
                             )
                         }

@@ -8,6 +8,7 @@ import com.connectpay.app.core.common.UiState
 import com.connectpay.app.feature.authentication.domain.AuthRepository
 import com.connectpay.app.feature.authentication.domain.model.UserProfile
 import com.connectpay.app.feature.chat.domain.ChatRepository
+import com.connectpay.app.feature.chat.domain.model.ConversationType
 import com.connectpay.app.feature.home.domain.UserRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +22,8 @@ import java.util.Locale
 data class ContactsUiData(
     val users: List<UserProfile> = emptyList(),
     val query: String = "",
+    val unreadByUserId: Map<String, Int> = emptyMap(),
+    val totalUnreadChatMessages: Int = 0,
     val openingChatUserId: String? = null,
     val isCreatingGroup: Boolean = false,
     val actionError: String? = null,
@@ -110,19 +113,23 @@ class ContactsViewModel(
 
     private fun loadUsers() {
         observeJob?.cancel()
-        if (!authRepository.isFirebaseConfigured || authRepository.currentUserId == null) {
+        val currentUid = authRepository.currentUserId
+        if (!authRepository.isFirebaseConfigured || currentUid == null) {
             _uiState.value = UiState.Success(ContactsUiData())
             return
         }
         _uiState.value = UiState.Loading
         observeJob = viewModelScope.launch {
             combine(
-                userRepository.observeRegisteredUsers(excludeUid = authRepository.currentUserId),
+                combine(
+                    userRepository.observeRegisteredUsers(excludeUid = currentUid),
+                    chatRepository.observeConversations(currentUid),
+                ) { users, conversations -> users to conversations },
                 searchQuery,
                 openingUserId,
                 creatingGroup,
                 actionError,
-            ) { users, query, openingId, isGroupBusy, err ->
+            ) { (users, conversations), query, openingId, isGroupBusy, err ->
                 val clean = query.trim().lowercase(Locale.US)
                 val filtered = if (clean.isEmpty()) {
                     users
@@ -132,9 +139,23 @@ class ContactsViewModel(
                             it.email.lowercase(Locale.US).contains(clean)
                     }
                 }
+                val unreadByUser = mutableMapOf<String, Int>()
+                var totalUnread = 0
+                for (conv in conversations) {
+                    val count = conv.unreadCountFor(currentUid)
+                    totalUnread += count
+                    if (conv.type == ConversationType.DIRECT && count > 0) {
+                        val otherUid = conv.participantIds.firstOrNull { it != currentUid }
+                        if (!otherUid.isNullOrBlank()) {
+                            unreadByUser[otherUid] = (unreadByUser[otherUid] ?: 0) + count
+                        }
+                    }
+                }
                 ContactsUiData(
                     users = filtered,
                     query = query,
+                    unreadByUserId = unreadByUser,
+                    totalUnreadChatMessages = totalUnread,
                     openingChatUserId = openingId,
                     isCreatingGroup = isGroupBusy,
                     actionError = err,

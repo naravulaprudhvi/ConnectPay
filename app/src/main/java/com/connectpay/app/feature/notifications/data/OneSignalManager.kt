@@ -75,6 +75,15 @@ class OneSignalManager(
     private val lifecycleListener = object : INotificationLifecycleListener {
         override fun onWillDisplay(event: INotificationWillDisplayEvent) {
             val additionalData = event.notification.additionalData
+            val conversationId = additionalData
+                ?.optString("conversationId", "")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            if (ActiveChatTracker.isConversationVisible(conversationId)) {
+                event.preventDefault()
+                Log.d(TAG, "Suppressed foreground OneSignal notification for visible chat $conversationId")
+                return
+            }
             val rawType = additionalData
                 ?.optString("type", "")
                 ?.trim()

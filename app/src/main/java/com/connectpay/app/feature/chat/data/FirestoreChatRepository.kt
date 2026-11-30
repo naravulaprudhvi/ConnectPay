@@ -87,6 +87,7 @@ class FirestoreChatRepository(
                             ?: doc.getString("content")
                             ?: return@mapNotNull null
                         val sentAt = doc.getTimestamp("sentAt")?.toDate()?.time
+                        val deliveredAt = doc.getTimestamp("deliveredAt")?.toDate()?.time
                         val readAt = doc.getTimestamp("readAt")?.toDate()?.time
                         val expiresAt = doc.getTimestamp("expiresAt")?.toDate()?.time
                             ?: sentAt?.plus(FIFTEEN_DAYS_MILLIS)
@@ -97,12 +98,8 @@ class FirestoreChatRepository(
                         val status = runCatching { MessageStatus.valueOf(rawStatus) }
                             .getOrDefault(MessageStatus.SENT)
 
-                        @Suppress("UNCHECKED_CAST")
-                        val rawReadBy = doc.get("readBy") as? Map<String, Any?>
-                        val readBy = rawReadBy.orEmpty().mapNotNull { (uid, value) ->
-                            val ts = (value as? Timestamp)?.toDate()?.time ?: return@mapNotNull null
-                            uid to ts
-                        }.toMap()
+                        val deliveredBy = doc.readTimestampMap("deliveredBy")
+                        val readBy = doc.readTimestampMap("readBy")
 
                         Message(
                             id = doc.id,
@@ -111,7 +108,9 @@ class FirestoreChatRepository(
                             receiverId = receiverId,
                             content = content,
                             sentAtMillis = sentAt,
+                            deliveredAtMillis = deliveredAt,
                             readAtMillis = readAt,
+                            deliveredBy = deliveredBy,
                             readBy = readBy,
                             expiresAtMillis = expiresAt,
                             status = status,
@@ -140,6 +139,8 @@ class FirestoreChatRepository(
                     "type" to "direct",
                     "participantIds" to participants,
                     "lastMessagePreview" to null,
+                    "lastMessageSenderId" to null,
+                    "unreadCounts" to participants.associateWith { 0L },
                     "updatedAt" to FieldValue.serverTimestamp(),
                     "createdAt" to FieldValue.serverTimestamp(),
                 ),
@@ -170,6 +171,8 @@ class FirestoreChatRepository(
                 "adminIds" to listOf(creatorId),
                 "participantIds" to participants,
                 "lastMessagePreview" to "Group created",
+                "lastMessageSenderId" to creatorId,
+                "unreadCounts" to participants.associateWith { 0L },
                 "updatedAt" to FieldValue.serverTimestamp(),
                 "createdAt" to FieldValue.serverTimestamp(),
             ),
@@ -190,20 +193,30 @@ class FirestoreChatRepository(
         require(cleanText.isNotEmpty() || imageUri != null) { "Message cannot be empty." }
 
         val convRef = firebase.firestore.collection(FirestorePaths.CONVERSATIONS).document(conversationId)
-        if (!isGroup) {
-            val convSnap = convRef.get().await()
-            if (!convSnap.exists()) {
-                val participants = listOf(senderId, receiverId).sorted()
-                convRef.set(
-                    mapOf(
-                        "type" to "direct",
-                        "participantIds" to participants,
-                        "lastMessagePreview" to null,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                        "createdAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
-            }
+        val convSnap = convRef.get().await()
+        val recipientIds: List<String> = if (!convSnap.exists()) {
+            require(!isGroup) { "Group conversation not found." }
+            val participants = listOf(senderId, receiverId).sorted()
+            convRef.set(
+                mapOf(
+                    "type" to "direct",
+                    "participantIds" to participants,
+                    "lastMessagePreview" to null,
+                    "lastMessageSenderId" to null,
+                    "unreadCounts" to participants.associateWith { 0L },
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            listOf(receiverId)
+        } else if (isGroup) {
+            @Suppress("UNCHECKED_CAST")
+            (convSnap.get("participantIds") as? List<*>)
+                ?.mapNotNull { it as? String }
+                ?.filter { it.isNotBlank() && it != senderId }
+                .orEmpty()
+        } else {
+            listOf(receiverId).filter { it.isNotBlank() && it != senderId }
         }
 
         val uploadedImageUrl = if (imageUri != null) {
@@ -225,26 +238,30 @@ class FirestoreChatRepository(
             "text" to finalContent.take(2000),
             "content" to finalContent.take(2000),
             "sentAt" to FieldValue.serverTimestamp(),
+            "deliveredAt" to null,
             "readAt" to null,
             "status" to "sent",
             "imageUrl" to uploadedImageUrl,
         )
 
+        val convUpdates = mutableMapOf<String, Any>(
+            "lastMessagePreview" to finalContent.take(80),
+            "lastMessageSenderId" to senderId,
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        for (uid in recipientIds) {
+            convUpdates["unreadCounts.$uid"] = FieldValue.increment(1L)
+        }
+
         val batch = firebase.firestore.batch()
         batch.set(msgRef, messageData)
-        batch.update(
-            convRef,
-            mapOf(
-                "lastMessagePreview" to finalContent.take(80),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            ),
-        )
+        batch.update(convRef, convUpdates)
         batch.commit().await()
         notificationBackendClient?.notifyChatMessageAsync(conversationId, msgRef.id)
         Unit
     }
 
-    override suspend fun markMessagesAsRead(
+    override suspend fun markMessagesAsDelivered(
         conversationId: String,
         messageIds: List<String>,
         currentUserId: String,
@@ -256,25 +273,186 @@ class FirestoreChatRepository(
             .document(conversationId)
             .collection(FirestorePaths.MESSAGES)
 
-        messageIds.distinct().chunked(400).forEach { chunk ->
-            val batch = firebase.firestore.batch()
-            chunk.forEach { mid ->
-                val ref = messagesRef.document(mid)
-                if (isGroup) {
-                    batch.update(ref, "readBy.$currentUserId", FieldValue.serverTimestamp())
-                } else {
-                    batch.update(
-                        ref,
-                        mapOf(
-                            "status" to "read",
-                            "readAt" to FieldValue.serverTimestamp(),
-                        ),
-                    )
+        messageIds.distinct().chunked(25).forEach { chunk ->
+            firebase.firestore.runTransaction { tx ->
+                val refs = chunk.map { messagesRef.document(it) }
+                val snaps = refs.map { tx.get(it) }
+                for (snap in snaps) {
+                    if (!snap.exists()) continue
+                    val senderId = snap.getString("senderId") ?: continue
+                    if (senderId == currentUserId) continue
+
+                    if (isGroup) {
+                        @Suppress("UNCHECKED_CAST")
+                        val deliveredBy = snap.get("deliveredBy") as? Map<String, Any?>
+                        @Suppress("UNCHECKED_CAST")
+                        val readBy = snap.get("readBy") as? Map<String, Any?>
+                        if (deliveredBy?.containsKey(currentUserId) != true &&
+                            readBy?.containsKey(currentUserId) != true
+                        ) {
+                            tx.update(snap.reference, "deliveredBy.$currentUserId", FieldValue.serverTimestamp())
+                        }
+                    } else {
+                        val receiverId = snap.getString("receiverId")
+                        val status = snap.getString("status")?.lowercase(Locale.US) ?: "sent"
+                        if (receiverId == currentUserId && status == "sent") {
+                            tx.update(
+                                snap.reference,
+                                mapOf(
+                                    "status" to "delivered",
+                                    "deliveredAt" to FieldValue.serverTimestamp(),
+                                ),
+                            )
+                        }
+                    }
                 }
-            }
-            batch.commit().await()
+            }.await()
         }
         Unit
+    }
+
+    override suspend fun markMessagesAsRead(
+        conversationId: String,
+        messageIds: List<String>,
+        currentUserId: String,
+        isGroup: Boolean,
+    ): Result<Unit> = suspendRunCatching {
+        if (!firebase.isConfigured || messageIds.isEmpty()) return@suspendRunCatching Unit
+        val convRef = firebase.firestore.collection(FirestorePaths.CONVERSATIONS).document(conversationId)
+        val messagesRef = convRef.collection(FirestorePaths.MESSAGES)
+
+        messageIds.distinct().chunked(25).forEach { chunk ->
+            firebase.firestore.runTransaction { tx ->
+                val convSnap = tx.get(convRef)
+                val refs = chunk.map { messagesRef.document(it) }
+                val snaps = refs.map { tx.get(it) }
+
+                var newlyReadCount = 0L
+                for (snap in snaps) {
+                    if (!snap.exists()) continue
+                    val senderId = snap.getString("senderId") ?: continue
+                    if (senderId == currentUserId) continue
+
+                    if (isGroup) {
+                        @Suppress("UNCHECKED_CAST")
+                        val readBy = snap.get("readBy") as? Map<String, Any?>
+                        if (readBy?.containsKey(currentUserId) == true) continue
+                        @Suppress("UNCHECKED_CAST")
+                        val deliveredBy = snap.get("deliveredBy") as? Map<String, Any?>
+                        val updates = mutableMapOf<String, Any>(
+                            "readBy.$currentUserId" to FieldValue.serverTimestamp(),
+                        )
+                        if (deliveredBy?.containsKey(currentUserId) != true) {
+                            updates["deliveredBy.$currentUserId"] = FieldValue.serverTimestamp()
+                        }
+                        tx.update(snap.reference, updates)
+                        newlyReadCount++
+                    } else {
+                        val receiverId = snap.getString("receiverId")
+                        val status = snap.getString("status")?.lowercase(Locale.US) ?: "sent"
+                        if (receiverId != currentUserId || status == "read") continue
+
+                        val updates = mutableMapOf<String, Any>(
+                            "status" to "read",
+                            "readAt" to FieldValue.serverTimestamp(),
+                        )
+                        if (snap.getTimestamp("deliveredAt") == null) {
+                            updates["deliveredAt"] = FieldValue.serverTimestamp()
+                        }
+                        tx.update(snap.reference, updates)
+                        newlyReadCount++
+                    }
+                }
+
+                if (convSnap.exists()) {
+                    @Suppress("UNCHECKED_CAST")
+                    val unreadMap = convSnap.get("unreadCounts") as? Map<String, Any?>
+                    val currentUnread = (unreadMap?.get(currentUserId) as? Number)?.toLong() ?: 0L
+                    if (currentUnread > 0L) {
+                        val nextUnread = (currentUnread - newlyReadCount).coerceAtLeast(0L)
+                        tx.update(convRef, "unreadCounts.$currentUserId", nextUnread)
+                    }
+                }
+            }.await()
+        }
+        Unit
+    }
+
+    override suspend fun clearUnreadCount(
+        conversationId: String,
+        currentUserId: String,
+    ): Result<Unit> = suspendRunCatching {
+        if (!firebase.isConfigured || conversationId.isBlank() || currentUserId.isBlank()) {
+            return@suspendRunCatching Unit
+        }
+        val convRef = firebase.firestore.collection(FirestorePaths.CONVERSATIONS).document(conversationId)
+        convRef.update("unreadCounts.$currentUserId", 0L).await()
+        Unit
+    }
+
+    override suspend fun acknowledgePendingDeliveriesForConversation(
+        conversation: Conversation,
+        currentUserId: String,
+    ): Result<Int> = suspendRunCatching {
+        if (!firebase.isConfigured || currentUserId.isBlank()) return@suspendRunCatching 0
+        val messagesRef = firebase.firestore
+            .collection(FirestorePaths.CONVERSATIONS)
+            .document(conversation.id)
+            .collection(FirestorePaths.MESSAGES)
+
+        val isGroup = conversation.type == ConversationType.GROUP
+        val pendingIds = if (isGroup) {
+            val snap = messagesRef
+                .orderBy("sentAt", Query.Direction.DESCENDING)
+                .limit(20)
+                .get()
+                .await()
+            snap.documents.mapNotNull { doc ->
+                val senderId = doc.getString("senderId") ?: return@mapNotNull null
+                if (senderId == currentUserId) return@mapNotNull null
+                @Suppress("UNCHECKED_CAST")
+                val deliveredBy = doc.get("deliveredBy") as? Map<String, Any?>
+                @Suppress("UNCHECKED_CAST")
+                val readBy = doc.get("readBy") as? Map<String, Any?>
+                if (deliveredBy?.containsKey(currentUserId) == true ||
+                    readBy?.containsKey(currentUserId) == true
+                ) {
+                    null
+                } else {
+                    doc.id
+                }
+            }
+        } else {
+            val snap = messagesRef
+                .whereEqualTo("status", "sent")
+                .limit(30)
+                .get()
+                .await()
+            snap.documents.mapNotNull { doc ->
+                val senderId = doc.getString("senderId") ?: return@mapNotNull null
+                val receiverId = doc.getString("receiverId") ?: return@mapNotNull null
+                if (senderId != currentUserId && receiverId == currentUserId) doc.id else null
+            }
+        }
+
+        if (pendingIds.isNotEmpty()) {
+            markMessagesAsDelivered(
+                conversationId = conversation.id,
+                messageIds = pendingIds,
+                currentUserId = currentUserId,
+                isGroup = isGroup,
+            ).getOrThrow()
+        }
+        pendingIds.size
+    }
+
+    private fun DocumentSnapshot.readTimestampMap(field: String): Map<String, Long> {
+        @Suppress("UNCHECKED_CAST")
+        val raw = get(field) as? Map<String, Any?> ?: return emptyMap()
+        return raw.mapNotNull { (uid, value) ->
+            val ts = (value as? Timestamp)?.toDate()?.time ?: return@mapNotNull null
+            uid to ts
+        }.toMap()
     }
 
     private fun DocumentSnapshot.toConversation(): Conversation? {
@@ -286,6 +464,13 @@ class FirestoreChatRepository(
         val type = if (getString("type") == "group") ConversationType.GROUP else ConversationType.DIRECT
         @Suppress("UNCHECKED_CAST")
         val admins = (get("adminIds") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+        @Suppress("UNCHECKED_CAST")
+        val rawUnread = (get("unreadCounts") as? Map<String, Any?>).orEmpty()
+        val unreadCounts = rawUnread.mapNotNull { (uid, value) ->
+            val count = (value as? Number)?.toInt()?.coerceAtLeast(0) ?: return@mapNotNull null
+            uid to count
+        }.toMap()
+
         return Conversation(
             id = id,
             participantIds = participants,
@@ -294,6 +479,8 @@ class FirestoreChatRepository(
             createdBy = getString("createdBy"),
             adminIds = admins,
             lastMessagePreview = getString("lastMessagePreview"),
+            lastMessageSenderId = getString("lastMessageSenderId"),
+            unreadCounts = unreadCounts,
             updatedAtMillis = getTimestamp("updatedAt")?.toDate()?.time
                 ?: getTimestamp("createdAt")?.toDate()?.time,
         )

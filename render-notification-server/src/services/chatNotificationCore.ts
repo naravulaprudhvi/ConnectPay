@@ -130,6 +130,7 @@ export interface ChatPayloadBuildInput {
   content: string;
   hasImage: boolean;
   showPreview: boolean;
+  unreadCount?: number;
 }
 
 export interface BuiltChatNotification {
@@ -165,6 +166,10 @@ export function buildChatNotificationPayload(input: ChatPayloadBuildInput): Buil
 
   const notificationId = `msg_${input.messageId}_${input.receiverId}`;
   const collapseTag = `chat_${input.conversationId}`.slice(0, 64);
+  const safeUnread =
+    typeof input.unreadCount === "number" && Number.isFinite(input.unreadCount) && input.unreadCount > 0
+      ? Math.round(input.unreadCount)
+      : 1;
 
   return {
     notificationId,
@@ -181,6 +186,8 @@ export function buildChatNotificationPayload(input: ChatPayloadBuildInput): Buil
       senderId: input.senderId,
       senderName: safeSenderName,
       groupTitle: safeGroupTitle,
+      isGroup: String(isGroup),
+      unreadCount: String(safeUnread),
       title,
       body,
       channelId,

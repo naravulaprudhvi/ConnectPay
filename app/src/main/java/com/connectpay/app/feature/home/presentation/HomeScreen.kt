@@ -57,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
@@ -366,8 +367,13 @@ private fun HomeDashboardContent(
         }
 
         item {
+            val chatSectionTitle = if (dashboard.totalUnreadChatMessages > 0) {
+                "Recent Conversations (${dashboard.totalUnreadChatMessages} unread)"
+            } else {
+                "Recent Conversations"
+            }
             SectionHeader(
-                title = "Recent Conversations",
+                title = chatSectionTitle,
                 actionLabel = "Contacts & Groups",
                 onAction = onOpenContacts,
             )
@@ -418,6 +424,10 @@ private fun HomeDashboardContent(
                 } else {
                     otherUser?.username ?: "ConnectPay User"
                 }
+                val unreadCount = conversation.unreadCountFor(currentUid)
+                val previewPrefix = if (conversation.lastMessageSenderId == currentUid) "You: " else ""
+                val previewText = conversation.lastMessagePreview?.let { "$previewPrefix$it" }
+                    ?: "Tap to start chatting"
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -454,23 +464,43 @@ private fun HomeDashboardContent(
                             Text(
                                 text = displayName,
                                 style = MaterialTheme.typography.titleSmall,
+                                fontWeight = if (unreadCount > 0) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = conversation.lastMessagePreview ?: "Tap to start chatting",
+                                text = previewText,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = if (unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (unreadCount > 0) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = DateTimeFormatter.formatRelativeOrShort(conversation.updatedAtMillis),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = DateTimeFormatter.formatRelativeOrShort(conversation.updatedAtMillis),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (unreadCount > 0) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                            if (unreadCount > 0) {
+                                Badge {
+                                    Text(if (unreadCount > 99) "99+" else unreadCount.toString())
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -3,7 +3,6 @@ package com.connectpay.app.feature.notifications.data
 import android.os.PowerManager
 import android.util.Log
 import com.connectpay.app.ConnectPayApp
-import com.connectpay.app.core.preferences.UserSettings
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
@@ -13,8 +12,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Intercepts high-priority FCM data-only payloads in foreground, background, and killed states
- * and synchronously triggers local Android notifications using a bounded partial wake lock.
+ * Intercepts high-priority FCM data-only payloads in foreground, background, and killed states,
+ * delegates delivery acknowledgment + deduplication to [IncomingPushHandler], and uses a bounded
+ * partial wake lock to avoid Doze interruption before posting local notifications.
  */
 class ConnectPayMessagingService : FirebaseMessagingService() {
 
@@ -32,37 +32,12 @@ class ConnectPayMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         val wakeLock = acquireBoundedWakeLock()
         try {
-            val container = (application as? ConnectPayApp)?.container
-            val settings: UserSettings = container?.preferences?.getCachedSettingsSync() ?: UserSettings()
-            val data = message.data
-
-            val parsed = FcmDataPayloadParser.parse(
-                data = data,
-                settings = settings,
+            IncomingPushHandler.handle(
+                context = applicationContext,
+                data = message.data,
                 fallbackMessageId = message.messageId,
                 fallbackTitle = message.notification?.title,
                 fallbackBody = message.notification?.body,
-            ) ?: run {
-                Log.d(TAG, "Skipped FCM payload (empty or disabled by user notification preference)")
-                return
-            }
-
-            // Deduplicate across process restarts while keeping alerts active in all app/screen states.
-            if (!ActiveChatTracker.markShownIfNew(parsed.notificationId, applicationContext)) {
-                Log.d(TAG, "Suppressed duplicate notification id=${parsed.notificationId}")
-                return
-            }
-
-            NotificationHelper.showNotification(
-                context = applicationContext,
-                notificationId = parsed.notificationId,
-                type = parsed.type,
-                title = parsed.title,
-                body = parsed.body,
-                conversationId = parsed.conversationId,
-                requestId = parsed.requestId,
-                transactionId = parsed.transactionId,
-                channelIdOverride = parsed.channelId,
             )
         } finally {
             if (wakeLock?.isHeld == true) {

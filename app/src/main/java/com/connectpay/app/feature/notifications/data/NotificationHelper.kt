@@ -10,6 +10,7 @@ import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
 import androidx.core.content.ContextCompat
 import com.connectpay.app.MainActivity
 import com.connectpay.app.R
@@ -18,12 +19,16 @@ import com.connectpay.app.feature.notifications.domain.model.NotificationType
 
 /**
  * Builds and posts high-importance Android notifications with proper channels,
- * sound/vibration defaults, privacy-safe previews, and deep-link navigation extras.
+ * WhatsApp-style per-conversation MessagingStyle grouping, launcher badge numbers,
+ * privacy-safe previews, and deep-link navigation extras.
  */
 object NotificationHelper {
 
     private const val TAG = "ConnectPayNotif"
     private const val BRAND_NAVY = 0xFF0F294A.toInt()
+    private const val CHAT_GROUP_KEY = "connectpay_chats"
+    private const val CHAT_SUMMARY_TAG = "connectpay_chats_summary"
+    private const val CHAT_SUMMARY_ID = 0x43504353 // "CPCS"
 
     fun isTypeEnabled(type: NotificationType, settings: UserSettings): Boolean = when (type) {
         NotificationType.NEW_MESSAGE -> settings.messageNotificationsEnabled
@@ -84,6 +89,9 @@ object NotificationHelper {
         requestId: String? = null,
         transactionId: String? = null,
         channelIdOverride: String? = null,
+        senderName: String? = null,
+        groupTitle: String? = null,
+        unreadCountHint: Int? = null,
     ): Boolean {
         NotificationChannels.create(context)
 
@@ -104,6 +112,7 @@ object NotificationHelper {
         val channelId = channelIdOverride
             ?.takeIf { it in NotificationChannels.allChannelIds }
             ?: channelFor(type)
+
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(ConnectPayMessagingService.EXTRA_NOTIFICATION_TYPE, type.name)
@@ -127,12 +136,12 @@ object NotificationHelper {
         )
 
         val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-        val notification = NotificationCompat.Builder(context, channelId)
+        val isChat = (type == NotificationType.NEW_MESSAGE || type == NotificationType.GROUP_MESSAGE) &&
+            !conversationId.isNullOrBlank()
+
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(BRAND_NAVY)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(categoryFor(type))
             .setDefaults(NotificationCompat.DEFAULT_ALL)
@@ -143,27 +152,164 @@ object NotificationHelper {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .build()
 
-        val isChat = type == NotificationType.NEW_MESSAGE || type == NotificationType.GROUP_MESSAGE
-        val notifyTag = if (isChat && !conversationId.isNullOrBlank()) {
-            "chat_$conversationId".take(64)
+        val notifyTag: String
+        val notifyId: Int
+
+        if (isChat) {
+            val chatCid = conversationId!!
+            val isGroup = type == NotificationType.GROUP_MESSAGE
+            val resolvedSender = senderName?.takeIf { it.isNotBlank() } ?: title
+            val conversationTitle = if (isGroup) {
+                groupTitle?.takeIf { it.isNotBlank() } ?: title
+            } else {
+                resolvedSender
+            }
+            val snapshot = ActiveChatTracker.recordChatNotificationLine(
+                context = context,
+                conversationId = chatCid,
+                conversationTitle = conversationTitle,
+                isGroup = isGroup,
+                senderName = resolvedSender,
+                body = body,
+                reportedUnreadCount = unreadCountHint,
+            )
+
+            val me = Person.Builder().setName("You").build()
+            val messagingStyle = NotificationCompat.MessagingStyle(me)
+                .setGroupConversation(isGroup)
+            if (isGroup) {
+                messagingStyle.conversationTitle = if (snapshot.unreadCount > 1) {
+                    "${snapshot.conversationTitle} (${snapshot.unreadCount} new)"
+                } else {
+                    snapshot.conversationTitle
+                }
+            } else if (snapshot.unreadCount > 1) {
+                messagingStyle.conversationTitle = "${snapshot.conversationTitle} (${snapshot.unreadCount} new)"
+            }
+
+            for (line in snapshot.lines) {
+                val senderPerson = Person.Builder().setName(line.senderName).build()
+                messagingStyle.addMessage(line.body, line.timestampMillis, senderPerson)
+            }
+
+            val displayTitle = if (snapshot.unreadCount > 1) {
+                "${snapshot.conversationTitle} (${snapshot.unreadCount} new messages)"
+            } else {
+                title
+            }
+
+            val dismissIntent = Intent(context, NotificationDismissedReceiver::class.java).apply {
+                putExtra(NotificationDismissedReceiver.EXTRA_CONVERSATION_ID, chatCid)
+            }
+            val deletePendingIntent = PendingIntent.getBroadcast(
+                context,
+                chatCid.hashCode(),
+                dismissIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            builder
+                .setContentTitle(displayTitle)
+                .setContentText(body)
+                .setStyle(messagingStyle)
+                .setNumber(snapshot.unreadCount)
+                .setGroup(CHAT_GROUP_KEY)
+                .setDeleteIntent(deletePendingIntent)
+
+            notifyTag = "chat_$chatCid".take(64)
+            notifyId = chatCid.hashCode()
         } else {
-            notificationId
-        }
-        val notifyId = if (isChat && !conversationId.isNullOrBlank()) {
-            conversationId.hashCode()
-        } else {
-            requestCode
+            builder
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            notifyTag = notificationId
+            notifyId = requestCode
         }
 
         return try {
-            manager.notify(notifyTag, notifyId, notification)
+            manager.notify(notifyTag, notifyId, builder.build())
+            if (isChat) {
+                syncChatGroupSummary(context)
+            }
             Log.i(TAG, "Posted notification id=$notificationId tag=$notifyTag type=$type channel=$channelId")
             true
         } catch (se: SecurityException) {
             Log.e(TAG, "SecurityException posting notification", se)
             false
         }
+    }
+
+    /**
+     * Cancels active notifications for [conversationId] and refreshes/clears the group summary
+     * when the user opens that conversation.
+     */
+    fun cancelConversationNotifications(context: Context, conversationId: String) {
+        if (conversationId.isBlank()) return
+        ActiveChatTracker.clearConversationBuffer(context, conversationId)
+        val manager = NotificationManagerCompat.from(context)
+        manager.cancel("chat_$conversationId".take(64), conversationId.hashCode())
+        syncChatGroupSummary(context)
+    }
+
+    internal fun syncChatGroupSummary(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) return
+
+        val activeChats = ActiveChatTracker.getActiveChatNotifications(context)
+        if (activeChats.size < 2) {
+            manager.cancel(CHAT_SUMMARY_TAG, CHAT_SUMMARY_ID)
+            return
+        }
+
+        val totalUnread = activeChats.sumOf { it.unreadCount }
+        val inbox = NotificationCompat.InboxStyle()
+            .setBigContentTitle("$totalUnread new messages across ${activeChats.size} chats")
+        activeChats.takeLast(5).forEach { chat ->
+            val latest = chat.lines.lastOrNull()?.body ?: ""
+            inbox.addLine("${chat.conversationTitle}: $latest")
+        }
+
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openAppPending = PendingIntent.getActivity(
+            context,
+            CHAT_SUMMARY_ID,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val dismissSummaryIntent = Intent(context, NotificationDismissedReceiver::class.java).apply {
+            putExtra(NotificationDismissedReceiver.EXTRA_IS_CHAT_SUMMARY, true)
+        }
+        val dismissPending = PendingIntent.getBroadcast(
+            context,
+            CHAT_SUMMARY_ID,
+            dismissSummaryIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val summary = NotificationCompat.Builder(context, NotificationChannels.MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(BRAND_NAVY)
+            .setContentTitle("ConnectPay")
+            .setContentText("$totalUnread new messages across ${activeChats.size} chats")
+            .setStyle(inbox)
+            .setNumber(totalUnread)
+            .setGroup(CHAT_GROUP_KEY)
+            .setGroupSummary(true)
+            .setAutoCancel(true)
+            .setContentIntent(openAppPending)
+            .setDeleteIntent(dismissPending)
+            .build()
+
+        runCatching { manager.notify(CHAT_SUMMARY_TAG, CHAT_SUMMARY_ID, summary) }
     }
 }

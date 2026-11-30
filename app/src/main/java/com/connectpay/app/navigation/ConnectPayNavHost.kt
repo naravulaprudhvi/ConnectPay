@@ -46,6 +46,7 @@ import com.connectpay.app.feature.home.presentation.HomeViewModel
 import com.connectpay.app.feature.notifications.data.ActiveChatTracker
 import com.connectpay.app.feature.notifications.data.BatteryOptimizationHelper
 import com.connectpay.app.feature.notifications.data.NotificationDeepLinkParser
+import com.connectpay.app.feature.notifications.data.NotificationHelper
 import com.connectpay.app.feature.notifications.presentation.NotificationsScreen
 import com.connectpay.app.feature.notifications.presentation.NotificationsViewModel
 import com.connectpay.app.feature.profile.presentation.ProfileScreen
@@ -86,6 +87,7 @@ fun ConnectPayNavHost(
     val navController = rememberNavController()
     val authViewModel: AuthViewModel = viewModel(factory = AuthViewModel.factory(container.authRepository))
     val sessionState by authViewModel.sessionState.collectAsStateWithLifecycle()
+    val unreadChatCount by container.chatSyncCoordinator.totalUnreadMessages.collectAsStateWithLifecycle()
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -106,12 +108,13 @@ fun ConnectPayNavHost(
         maybePromptBatteryOptimization()
     }
 
-    // Sync FCM + OneSignal user identity, request Android 13+ notification permission, and request battery exemption once when signed in.
+    // Sync FCM + OneSignal user identity, start conversation sync, request Android 13+ notification permission, and request battery exemption once when signed in.
     LaunchedEffect(sessionState) {
         if (sessionState == SessionState.SignedIn) {
             container.authRepository.currentUserId?.let { uid ->
                 container.fcmTokenManager.syncCurrentToken(uid)
                 container.oneSignalManager.bindAuthenticatedUser(uid)
+                container.chatSyncCoordinator.startForUser(uid)
                 container.walletRepository.ensureWallet()
             }
             if (container.oneSignalManager.isConfigured) {
@@ -148,6 +151,7 @@ fun ConnectPayNavHost(
             if (showBottomBar) {
                 ConnectPayBottomBar(
                     currentRoute = currentRoute,
+                    unreadChatCount = unreadChatCount,
                     onTabSelected = { route -> navController.navigateToTab(route) },
                 )
             }
@@ -287,6 +291,7 @@ fun ConnectPayNavHost(
                 val cid = entry.arguments?.getString(Routes.ARG_CONVERSATION_ID).orEmpty()
                 DisposableEffect(cid) {
                     ActiveChatTracker.activeConversationId = cid
+                    NotificationHelper.cancelConversationNotifications(context, cid)
                     onDispose {
                         if (ActiveChatTracker.activeConversationId == cid) {
                             ActiveChatTracker.activeConversationId = null

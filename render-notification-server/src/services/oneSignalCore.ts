@@ -30,6 +30,10 @@ export interface OneSignalEventInput {
   relevantUserId?: string;
   relatedId?: string;
   conversationId?: string;
+  messageId?: string;
+  senderName?: string;
+  groupTitle?: string;
+  unreadCount?: number;
   requestId?: string;
   transactionId?: string;
   deepLink?: string;
@@ -47,6 +51,7 @@ export interface OneSignalRestPayload {
   small_icon: string;
   android_accent_color: string;
   existing_android_channel_id: string;
+  android_group?: string;
   priority: number;
   collapse_id?: string;
   data: Record<string, string>;
@@ -201,19 +206,30 @@ export function buildOneSignalNotificationRequest(
     ""
   ).trim();
 
+  const channelId = channelIdForNotificationType(input.type);
   const data: Record<string, string> = {
     notificationId: input.notificationId,
     type: input.type,
+    title: safeTitle,
+    body: safeMessage,
+    channelId,
     deepLink,
   };
   if (relatedId) data.relatedId = relatedId;
   if (input.relevantUserId) data.relatedUserId = input.relevantUserId;
   if (input.conversationId) data.conversationId = input.conversationId;
+  if (input.messageId) data.messageId = input.messageId;
+  if (input.senderName) data.senderName = input.senderName;
+  if (input.groupTitle) data.groupTitle = input.groupTitle;
+  if (typeof input.unreadCount === "number" && input.unreadCount > 0) {
+    data.unreadCount = String(Math.round(input.unreadCount));
+  }
   if (input.requestId) data.requestId = input.requestId;
   if (input.transactionId) data.transactionId = input.transactionId;
 
+  const isChat = input.type === "NEW_MESSAGE" || input.type === "GROUP_MESSAGE";
   const collapseId =
-    (input.type === "NEW_MESSAGE" || input.type === "GROUP_MESSAGE") && input.conversationId
+    isChat && input.conversationId
       ? `chat_${input.conversationId}`.slice(0, 64)
       : input.notificationId.slice(0, 64);
 
@@ -228,7 +244,8 @@ export function buildOneSignalNotificationRequest(
     contents: { en: safeMessage },
     small_icon: "ic_notification",
     android_accent_color: "FF0F294A",
-    existing_android_channel_id: channelIdForNotificationType(input.type),
+    existing_android_channel_id: channelId,
+    ...(isChat ? { android_group: "connectpay_chats" } : {}),
     priority: 10,
     collapse_id: collapseId,
     data,

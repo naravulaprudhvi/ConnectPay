@@ -99,6 +99,8 @@ service cloud.firestore {
           'adminIds',
           'participantIds',
           'lastMessagePreview',
+          'lastMessageSenderId',
+          'unreadCounts',
           'updatedAt',
           'createdAt'
         ])
@@ -106,9 +108,25 @@ service cloud.firestore {
           || request.resource.data.participantIds.size() == 2)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
-      allow update: if isParticipant(conversationId)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessagePreview', 'updatedAt'])
-        && request.resource.data.updatedAt == request.time;
+      allow update: if isParticipant(conversationId) && (
+        (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'lastMessagePreview',
+            'lastMessageSenderId',
+            'updatedAt',
+            'unreadCounts'
+          ])
+          && request.resource.data.updatedAt == request.time
+          && (!('lastMessageSenderId' in request.resource.data.diff(resource.data).affectedKeys())
+            || request.resource.data.lastMessageSenderId == request.auth.uid)
+        )
+        || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['unreadCounts'])
+          && request.resource.data.unreadCounts.diff(resource.data.get('unreadCounts', {})).affectedKeys().hasOnly([request.auth.uid])
+          && request.resource.data.unreadCounts[request.auth.uid] is int
+          && request.resource.data.unreadCounts[request.auth.uid] >= 0
+        )
+      );
       allow delete: if false;
 
       match /messages/{messageId} {
@@ -124,6 +142,7 @@ service cloud.firestore {
             'text',
             'content',
             'sentAt',
+            'deliveredAt',
             'readAt',
             'status',
             'imageUrl'
@@ -136,24 +155,54 @@ service cloud.firestore {
           && request.resource.data.content.size() <= 2000
           && (!('imageUrl' in request.resource.data) || request.resource.data.imageUrl == null || request.resource.data.imageUrl is string)
           && request.resource.data.sentAt == request.time
+          && request.resource.data.get('deliveredAt', null) == null
           && request.resource.data.get('readAt', null) == null
           && request.resource.data.status == 'sent';
 
-        // Direct chat: receiver marks read + readAt.
-        // Group chat: participant updates only their own readBy[uid] timestamp.
+        // Direct chat: receiver transitions sent -> delivered -> read (never backwards) with server timestamps.
+        // Group chat: non-sender participant stamps only their own deliveredBy[uid] / readBy[uid] timestamp.
         allow update: if isParticipant(conversationId) && (
           (
             resource.data.receiverId == request.auth.uid
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'readAt'])
-            && request.resource.data.status in ['delivered', 'read']
-            && (request.resource.data.status != 'read' || request.resource.data.readAt == request.time)
+            && resource.data.status == 'sent'
+            && request.resource.data.status == 'delivered'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'deliveredAt'])
+            && request.resource.data.deliveredAt == request.time
+          )
+          || (
+            resource.data.receiverId == request.auth.uid
+            && resource.data.status in ['sent', 'delivered']
+            && request.resource.data.status == 'read'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'readAt', 'deliveredAt'])
+            && request.resource.data.readAt == request.time
+            && (!('deliveredAt' in request.resource.data.diff(resource.data).affectedKeys())
+              || (resource.data.get('deliveredAt', null) == null && request.resource.data.deliveredAt == request.time))
+          )
+          || (
+            conversationData(conversationId).get('type', 'direct') == 'group'
+            && request.auth.uid != resource.data.senderId
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deliveredBy'])
+            && request.resource.data.deliveredBy.diff(resource.data.get('deliveredBy', {})).affectedKeys().hasOnly([request.auth.uid])
+            && !(request.auth.uid in resource.data.get('deliveredBy', {}))
+            && request.resource.data.deliveredBy[request.auth.uid] == request.time
           )
           || (
             conversationData(conversationId).get('type', 'direct') == 'group'
             && request.auth.uid != resource.data.senderId
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy'])
             && request.resource.data.readBy.diff(resource.data.get('readBy', {})).affectedKeys().hasOnly([request.auth.uid])
+            && !(request.auth.uid in resource.data.get('readBy', {}))
             && request.resource.data.readBy[request.auth.uid] == request.time
+          )
+          || (
+            conversationData(conversationId).get('type', 'direct') == 'group'
+            && request.auth.uid != resource.data.senderId
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy', 'deliveredBy'])
+            && request.resource.data.readBy.diff(resource.data.get('readBy', {})).affectedKeys().hasOnly([request.auth.uid])
+            && request.resource.data.deliveredBy.diff(resource.data.get('deliveredBy', {})).affectedKeys().hasOnly([request.auth.uid])
+            && !(request.auth.uid in resource.data.get('readBy', {}))
+            && request.resource.data.readBy[request.auth.uid] == request.time
+            && request.resource.data.deliveredBy[request.auth.uid] == request.time
           )
         );
 

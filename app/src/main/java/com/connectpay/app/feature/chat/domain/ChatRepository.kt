@@ -24,10 +24,27 @@ interface ChatRepository {
         isGroup: Boolean = false,
     ): Result<Unit>
 
+    suspend fun markMessagesAsDelivered(
+        conversationId: String,
+        messageIds: List<String>,
+        currentUserId: String,
+        isGroup: Boolean,
+    ): Result<Unit>
+
     suspend fun markMessagesAsRead(
         conversationId: String,
         messageIds: List<String>,
         currentUserId: String,
         isGroup: Boolean,
     ): Result<Unit>
+
+    suspend fun clearUnreadCount(
+        conversationId: String,
+        currentUserId: String,
+    ): Result<Unit>
+
+    suspend fun acknowledgePendingDeliveriesForConversation(
+        conversation: Conversation,
+        currentUserId: String,
+    ): Result<Int>
 }

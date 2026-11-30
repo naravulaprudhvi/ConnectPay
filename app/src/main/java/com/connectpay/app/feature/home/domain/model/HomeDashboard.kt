@@ -15,5 +15,6 @@ data class HomeDashboard(
     val recentTransactions: List<WalletTransaction> = emptyList(),
     val userDirectory: Map<String, UserProfile> = emptyMap(),
     val unreadNotificationCount: Int = 0,
+    val totalUnreadChatMessages: Int = 0,
     val isPreviewMode: Boolean = false,
 )

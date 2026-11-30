@@ -108,12 +108,26 @@ class HomeViewModelTest {
             imageUri: Uri?,
             isGroup: Boolean,
         ) = Result.success(Unit)
+        override suspend fun markMessagesAsDelivered(
+            conversationId: String,
+            messageIds: List<String>,
+            currentUserId: String,
+            isGroup: Boolean,
+        ) = Result.success(Unit)
         override suspend fun markMessagesAsRead(
             conversationId: String,
             messageIds: List<String>,
             currentUserId: String,
             isGroup: Boolean,
         ) = Result.success(Unit)
+        override suspend fun clearUnreadCount(
+            conversationId: String,
+            currentUserId: String,
+        ) = Result.success(Unit)
+        override suspend fun acknowledgePendingDeliveriesForConversation(
+            conversation: Conversation,
+            currentUserId: String,
+        ) = Result.success(0)
     }
 
     private class FakeWalletRepo(private val ensureResult: Result<Unit>) : WalletRepository {

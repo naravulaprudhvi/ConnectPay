@@ -49,7 +49,10 @@ class ChatViewModel(
 
     private val isSending = MutableStateFlow(false)
     private val sendError = MutableStateFlow<String?>(null)
+    private val isConversationVisible = MutableStateFlow(true)
+    private val markedDeliveredMessageIds = mutableSetOf<String>()
     private val markedReadMessageIds = mutableSetOf<String>()
+    private var clearedStaleUnread = false
 
     private val _uiState = MutableStateFlow<UiState<ChatUiData>>(UiState.Loading)
     val uiState: StateFlow<UiState<ChatUiData>> = _uiState.asStateFlow()
@@ -64,6 +67,10 @@ class ChatViewModel(
 
     fun clearSendError() {
         sendError.value = null
+    }
+
+    fun setConversationVisible(visible: Boolean) {
+        isConversationVisible.value = visible
     }
 
     fun sendMessage(content: String, imageUri: Uri? = null, onSent: () -> Unit = {}) {
@@ -119,12 +126,15 @@ class ChatViewModel(
         _uiState.value = UiState.Loading
         observeJob = viewModelScope.launch {
             combine(
-                chatRepository.observeConversation(conversationId),
-                chatRepository.observeMessages(conversationId),
-                paymentRequestRepository.observeRequestsForConversation(conversationId),
+                combine(
+                    chatRepository.observeConversation(conversationId),
+                    chatRepository.observeMessages(conversationId),
+                    paymentRequestRepository.observeRequestsForConversation(conversationId),
+                ) { conv, messages, requests -> Triple(conv, messages, requests) },
                 isSending,
                 sendError,
-            ) { conv, messages, requests, sending, error ->
+                isConversationVisible,
+            ) { (conv, messages, requests), sending, error, visible ->
                 val isGroup = conv?.type == ConversationType.GROUP
                 val resolvedOtherId = if (isGroup) {
                     null
@@ -142,24 +152,58 @@ class ChatViewModel(
                 }
                 val users = userRepository.getUsersByIds(memberIds)
 
-                // Batch-mark incoming unread messages ONLY while this conversation screen is open.
-                val toMarkRead = messages
-                    .filter { msg ->
-                        if (msg.senderId == currentUid) return@filter false
-                        if (msg.id in markedReadMessageIds) return@filter false
-                        if (isGroup) currentUid !in msg.readBy else msg.status != MessageStatus.READ
-                    }
-                    .map { it.id }
+                if (visible) {
+                    // Case A: Chat is actively visible in foreground -> mark incoming messages READ.
+                    val toMarkRead = messages
+                        .filter { msg ->
+                            if (msg.senderId == currentUid) return@filter false
+                            if (msg.id in markedReadMessageIds) return@filter false
+                            if (isGroup) currentUid !in msg.readBy else msg.status != MessageStatus.READ
+                        }
+                        .map { it.id }
 
-                if (toMarkRead.isNotEmpty()) {
-                    markedReadMessageIds.addAll(toMarkRead)
-                    launch {
-                        chatRepository.markMessagesAsRead(
-                            conversationId = conversationId,
-                            messageIds = toMarkRead,
-                            currentUserId = currentUid,
-                            isGroup = isGroup,
-                        )
+                    if (toMarkRead.isNotEmpty()) {
+                        markedReadMessageIds.addAll(toMarkRead)
+                        markedDeliveredMessageIds.addAll(toMarkRead)
+                        clearedStaleUnread = true
+                        launch {
+                            chatRepository.markMessagesAsRead(
+                                conversationId = conversationId,
+                                messageIds = toMarkRead,
+                                currentUserId = currentUid,
+                                isGroup = isGroup,
+                            )
+                        }
+                    } else if (!clearedStaleUnread && (conv?.unreadCountFor(currentUid) ?: 0) > 0) {
+                        clearedStaleUnread = true
+                        launch {
+                            chatRepository.clearUnreadCount(conversationId, currentUid)
+                        }
+                    }
+                } else {
+                    // Screen off or app backgrounded while Chat is mounted -> mark DELIVERED only, never READ.
+                    val toMarkDelivered = messages
+                        .filter { msg ->
+                            if (msg.senderId == currentUid) return@filter false
+                            if (msg.id in markedDeliveredMessageIds) return@filter false
+                            if (isGroup) {
+                                currentUid !in msg.deliveredBy && currentUid !in msg.readBy
+                            } else {
+                                msg.status == MessageStatus.SENT
+                            }
+                        }
+                        .map { it.id }
+
+                    if (toMarkDelivered.isNotEmpty()) {
+                        markedDeliveredMessageIds.addAll(toMarkDelivered)
+                        launch {
+                            chatRepository.markMessagesAsDelivered(
+                                conversationId = conversationId,
+                                messageIds = toMarkDelivered,
+                                currentUserId = currentUid,
+                                isGroup = isGroup,
+                            )
+                        }
                     }
                 }
 

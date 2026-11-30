@@ -5,6 +5,8 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -22,14 +24,30 @@ enum class BottomTab(val route: String, val label: String, val icon: ImageVector
 @Composable
 fun ConnectPayBottomBar(
     currentRoute: String?,
+    unreadChatCount: Int = 0,
     onTabSelected: (String) -> Unit,
 ) {
     NavigationBar {
         BottomTab.entries.forEach { tab ->
+            val showBadge = tab == BottomTab.Home && unreadChatCount > 0
             NavigationBarItem(
                 selected = currentRoute == tab.route,
                 onClick = { onTabSelected(tab.route) },
-                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                icon = {
+                    if (showBadge) {
+                        BadgedBox(
+                            badge = {
+                                Badge {
+                                    Text(if (unreadChatCount > 99) "99+" else unreadChatCount.toString())
+                                }
+                            },
+                        ) {
+                            Icon(tab.icon, contentDescription = tab.label)
+                        }
+                    } else {
+                        Icon(tab.icon, contentDescription = tab.label)
+                    }
+                },
                 label = { Text(tab.label) },
             )
         }

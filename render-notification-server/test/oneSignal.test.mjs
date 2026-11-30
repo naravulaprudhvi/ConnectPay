@@ -218,9 +218,13 @@ test("sendOneSignalNotification prevents duplicate sends, honors preferences, an
   assert.equal(rateLimited.outcome, "transient_error");
 });
 
-test("chat, group payment, and payment request handlers dispatch OneSignal notifications", async () => {
+test("chat, group payment, and payment request handlers dispatch OneSignal notifications with unreadCount", async () => {
   const { db } = createMockDb({
-    "conversations/alice_bob": { type: "direct", participantIds: ["alice", "bob"] },
+    "conversations/alice_bob": {
+      type: "direct",
+      participantIds: ["alice", "bob"],
+      unreadCounts: { bob: 5, alice: 0 },
+    },
     "conversations/alice_bob/messages/m_os": {
       senderId: "alice",
       receiverId: "bob",
@@ -292,6 +296,10 @@ test("chat, group payment, and payment request handlers dispatch OneSignal notif
     sentEvents.map((e) => e.data.type),
     ["NEW_MESSAGE", "PAYMENT_SENT", "PAYMENT_REQUEST_PAID", "PAYMENT_REQUEST_CREATED"]
   );
+  assert.equal(sentEvents[0].android_group, "connectpay_chats");
+  assert.equal(sentEvents[0].data.unreadCount, "5");
+  assert.equal(sentEvents[0].data.messageId, "m_os");
+  assert.equal(sentEvents[0].data.senderName, "Alice");
 });
 
 test("POST /api/notifications/onesignal/test enforces auth, prevents targeting other users, and /health hides secrets", async () => {

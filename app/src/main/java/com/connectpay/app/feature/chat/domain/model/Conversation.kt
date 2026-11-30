@@ -10,5 +10,10 @@ data class Conversation(
     val createdBy: String? = null,
     val adminIds: List<String> = emptyList(),
     val lastMessagePreview: String? = null,
+    val lastMessageSenderId: String? = null,
+    val unreadCounts: Map<String, Int> = emptyMap(),
     val updatedAtMillis: Long? = null,
-)
+) {
+    fun unreadCountFor(uid: String?): Int =
+        if (uid.isNullOrBlank()) 0 else (unreadCounts[uid] ?: 0).coerceAtLeast(0)
+}

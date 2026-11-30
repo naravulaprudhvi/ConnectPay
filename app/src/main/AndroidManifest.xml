@@ -27,6 +27,9 @@
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_icon"
             android:resource="@drawable/ic_notification" />
+        <meta-data
+            android:name="com.onesignal.NotificationServiceExtension"
+            android:value="com.connectpay.app.feature.notifications.data.OneSignalNotificationExtension" />
 
         <activity
             android:name=".MainActivity"
@@ -46,5 +49,9 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".feature.notifications.data.NotificationDismissedReceiver"
+            android:exported="false" />
     </application>
 </manifest>

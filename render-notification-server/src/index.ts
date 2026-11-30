@@ -28,7 +28,7 @@ import {
   getPublicProfilesBatchServer,
   lookupUserByExactIdentifierServer,
 } from "./services/userLookupService";
-import { ensureWalletServer, executeWalletTransferServer } from "./services/walletService";
+import { WalletEnsureResult, ensureWalletServer, executeWalletTransferServer } from "./services/walletService";
 
 export interface CreateAppOptions {
   authMiddleware?: RequestHandler;
@@ -39,6 +39,7 @@ export interface CreateAppOptions {
   }) => Promise<ChatNotificationDispatchResult>;
   dispatchOneSignalTest?: (uid: string) => Promise<OneSignalDispatchResult>;
   sendDebugPush?: (params: { uid: string; title?: string; body?: string }) => Promise<DebugPushResult>;
+  ensureWallet?: (uid: string) => Promise<WalletEnsureResult>;
   getListenersStatus?: () => FirestoreListenersStatus;
   getOneSignalConfigured?: () => boolean;
   onHealthPing?: () => void;
@@ -74,6 +75,7 @@ export function createApp(options: CreateAppOptions = {}) {
         deepLink: "connectpay://notifications",
       }));
   const sendDebugPush = options.sendDebugPush ?? sendDebugPushToUid;
+  const ensureWallet = options.ensureWallet ?? ensureWalletServer;
   const getOneSignalConfigured =
     options.getOneSignalConfigured ?? (() => resolveOneSignalEnvConfig().configured);
   const rateLimitMax = options.rateLimitMax ?? 120;
@@ -309,7 +311,7 @@ export function createApp(options: CreateAppOptions = {}) {
           res.status(401).json({ error: "Authentication required." });
           return;
         }
-        const result = await ensureWalletServer(uid);
+        const result = await ensureWallet(uid);
         res.status(200).json({ ok: true, ...result });
       } catch (err) {
         next(err);

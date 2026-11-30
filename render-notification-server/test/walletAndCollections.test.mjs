@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
+import { createApp } from "../dist/index.js";
+import { createVerifyAuth } from "../dist/middleware/verifyAuth.js";
 import { ensureWalletServer, executeWalletTransferServer } from "../dist/services/walletService.js";
 import {
   cancelGroupCollectionServer,
@@ -612,4 +615,106 @@ test("lookupUserByExactIdentifierServer handles self-lookup and Auth email fallb
   assert.equal(authFallbackLookup.profile?.username, "Bob");
   assert.equal("email" in (authFallbackLookup.profile || {}), false);
   assert.equal(store.get("publicProfiles/bob").username, "Bob");
+});
+
+test("POST /api/wallet/ensure enforces Firebase auth, is idempotent, protects other users, and preserves existing balances", async () => {
+  const { store, db } = createWalletTestDb({
+    "users/alice": { username: "Alice" },
+    "users/existing": { username: "Existing" },
+    "wallets/existing": { userId: "existing", balanceMinor: 750_000, currencyCode: "INR", initialDemoCredited: true, demoMode: true },
+  });
+  const eligibleCreation = Date.parse("2026-11-30T00:00:00.000Z");
+
+  const authMiddleware = createVerifyAuth(async (token) => {
+    if (token === "token-alice") return { uid: "alice" };
+    if (token === "token-existing") return { uid: "existing" };
+    throw new Error("auth/id-token-expired");
+  });
+
+  const app = createApp({
+    authMiddleware,
+    ensureWallet: (uid) =>
+      ensureWalletServer(uid, {
+        db,
+        getUserCreationMillis: async () => eligibleCreation,
+      }),
+  });
+
+  const server = app.listen(0);
+  await once(server, "listening");
+  const address = server.address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    // 1. Missing token -> 401
+    const unauthRes = await fetch(`${baseUrl}/api/wallet/ensure`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(unauthRes.status, 401);
+
+    // 2. Invalid / expired token -> 401
+    const expiredRes = await fetch(`${baseUrl}/api/wallet/ensure`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer expired-or-invalid-jwt",
+      },
+      body: "{}",
+    });
+    assert.equal(expiredRes.status, 401);
+
+    // 3. New user with spoofed body targeting another user -> initializes ONLY authenticated alice
+    const newRes = await fetch(`${baseUrl}/api/wallet/ensure`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer token-alice",
+      },
+      body: JSON.stringify({ uid: "victim", userId: "victim" }),
+    });
+    assert.equal(newRes.status, 200);
+    const newJson = await newRes.json();
+    assert.equal(newJson.ok, true);
+    assert.equal(newJson.credited, true);
+    assert.equal(newJson.balanceMinor, 1_000_000);
+    assert.equal(store.get("wallets/alice").balanceMinor, 1_000_000);
+    assert.equal(store.get("transactions/demo_credit_alice").amountMinor, 1_000_000);
+    assert.equal(store.get("wallets/victim"), undefined);
+
+    // 4. Repeated call for alice -> idempotent, never double-credits
+    const repeatRes = await fetch(`${baseUrl}/api/wallet/ensure`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer token-alice",
+      },
+      body: "{}",
+    });
+    assert.equal(repeatRes.status, 200);
+    const repeatJson = await repeatRes.json();
+    assert.equal(repeatJson.ok, true);
+    assert.equal(repeatJson.credited, false);
+    assert.equal(repeatJson.balanceMinor, 1_000_000);
+    assert.equal(store.get("wallets/alice").balanceMinor, 1_000_000);
+
+    // 5. Existing user -> preserves existing balance (750,000) without re-crediting
+    const existingRes = await fetch(`${baseUrl}/api/wallet/ensure`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer token-existing",
+      },
+      body: "{}",
+    });
+    assert.equal(existingRes.status, 200);
+    const existingJson = await existingRes.json();
+    assert.equal(existingJson.ok, true);
+    assert.equal(existingJson.credited, false);
+    assert.equal(existingJson.balanceMinor, 750_000);
+    assert.equal(store.get("wallets/existing").balanceMinor, 750_000);
+  } finally {
+    server.close();
+  }
 });

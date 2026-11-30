@@ -1,0 +1,27 @@
+rules_version = '2';
+
+// STARTER RULES. Cross-service rules (firestore.get) require the Firestore rules/API to be enabled.
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    match /profilePhotos/{uid}/{fileName} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.size < 2 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow delete: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // Chat images: only the two participants of the conversation. Deleted by the cleanup function.
+    match /chatMedia/{conversationId}/{fileName} {
+      allow read: if request.auth != null
+        && request.auth.uid in firestore.get(/databases/(default)/documents/conversations/$(conversationId)).data.participantIds;
+      allow create: if request.auth != null
+        && request.auth.uid in firestore.get(/databases/(default)/documents/conversations/$(conversationId)).data.participantIds
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,4 @@
+<resources>
+    <!-- Platform theme only: all real styling is done in Compose (ui/theme). -->
+    <style name="Theme.ConnectPay" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: connectpay-notification-server
+    runtime: node
+    plan: free
+    rootDir: render-notification-server
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: NOTIFICATION_LOCK_TIMEOUT_MS
+        value: "90000"
+      - key: FCM_REQUEST_TIMEOUT_MS
+        value: "25000"
+      - key: ENABLE_DEBUG_PUSH
+        value: "false"

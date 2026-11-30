@@ -10,6 +10,8 @@ data class HomeDashboard(
     val currentUser: UserProfile? = null,
     val recentConversations: List<Conversation> = emptyList(),
     val wallet: Wallet? = null,
+    val isInitializingWallet: Boolean = false,
+    val walletInitError: String? = null,
     val recentTransactions: List<WalletTransaction> = emptyList(),
     val userDirectory: Map<String, UserProfile> = emptyMap(),
     val unreadNotificationCount: Int = 0,

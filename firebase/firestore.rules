@@ -1,15 +1,6 @@
 rules_version = '2';
 
 // ConnectPay Firestore Security Rules
-// Data model:
-//   users/{uid}                              profile & notification prefs (owner write)
-//   users/{uid}/fcmTokens/{tokenHash}        device tokens (owner only)
-//   users/{uid}/notifications/{id}           written by backend; owner may only toggle `read`
-//   wallets/{uid}                            written ONLY by backend (Admin SDK bypasses rules)
-//   transactions/{id}                        written ONLY by backend; immutable ledger
-//   idempotencyKeys/{id}                     backend-only transfer deduplication
-//   conversations/{cid}                      participantIds [a, b], lastMessagePreview, updatedAt, createdAt
-//   conversations/{cid}/messages/{mid}       sentAt == server time; expiresAt stamped by Cloud Function
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -32,8 +23,9 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if isSignedIn();
       allow create: if isOwner(uid)
-        && request.resource.data.keys().hasOnly(['username', 'usernameLower', 'email', 'photoUrl', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'usernameLower', 'email', 'photoUrl', 'createdAt'])
         && request.resource.data.keys().hasAll(['username', 'email', 'createdAt'])
+        && (!('uid' in request.resource.data) || request.resource.data.uid == uid)
         && request.resource.data.username is string
         && request.resource.data.username.size() >= 3
         && request.resource.data.username.size() <= 30
@@ -44,19 +36,16 @@ service cloud.firestore {
           'usernameLower',
           'photoUrl',
           'messageNotificationsEnabled',
+          'groupNotificationsEnabled',
           'paymentNotificationsEnabled',
+          'requestNotificationsEnabled',
+          'accountNotificationsEnabled',
           'showMessagePreviewInNotifications'
         ])
         && (!('username' in request.resource.data.diff(resource.data).affectedKeys())
           || (request.resource.data.username is string
             && request.resource.data.username.size() >= 3
-            && request.resource.data.username.size() <= 30))
-        && (!('messageNotificationsEnabled' in request.resource.data.diff(resource.data).affectedKeys())
-          || request.resource.data.messageNotificationsEnabled is bool)
-        && (!('paymentNotificationsEnabled' in request.resource.data.diff(resource.data).affectedKeys())
-          || request.resource.data.paymentNotificationsEnabled is bool)
-        && (!('showMessagePreviewInNotifications' in request.resource.data.diff(resource.data).affectedKeys())
-          || request.resource.data.showMessagePreviewInNotifications is bool);
+            && request.resource.data.username.size() <= 30));
       allow delete: if false;
 
       match /fcmTokens/{tokenId} {
@@ -72,7 +61,7 @@ service cloud.firestore {
       }
     }
 
-    // Wallet balances, ledger records, and idempotency keys are NEVER client-writable.
+    // Wallet balances, ledger records, idempotency keys, and payment requests are NEVER client-writable.
     match /wallets/{uid} {
       allow read: if isOwner(uid);
       allow write: if false;
@@ -87,14 +76,34 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /paymentRequests/{requestId} {
+      allow read: if isSignedIn() && (
+        request.auth.uid == resource.data.creatorId
+        || request.auth.uid in resource.data.participantIds
+        || request.auth.uid in conversationData(resource.data.conversationId).participantIds
+      );
+      allow write: if false;
+    }
+
     match /conversations/{conversationId} {
       allow get: if isSignedIn()
         && (resource == null || request.auth.uid in resource.data.participantIds);
       allow list: if isSignedIn() && request.auth.uid in resource.data.participantIds;
       allow create: if isSignedIn()
-        && request.resource.data.participantIds.size() == 2
         && request.auth.uid in request.resource.data.participantIds
-        && request.resource.data.keys().hasOnly(['participantIds', 'lastMessagePreview', 'updatedAt', 'createdAt'])
+        && request.resource.data.participantIds.size() >= 2
+        && request.resource.data.keys().hasOnly([
+          'type',
+          'title',
+          'createdBy',
+          'adminIds',
+          'participantIds',
+          'lastMessagePreview',
+          'updatedAt',
+          'createdAt'
+        ])
+        && (request.resource.data.get('type', 'direct') == 'group'
+          || request.resource.data.participantIds.size() == 2)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
       allow update: if isParticipant(conversationId)
@@ -107,21 +116,46 @@ service cloud.firestore {
 
         allow create: if isParticipant(conversationId)
           && request.resource.data.senderId == request.auth.uid
-          && request.resource.data.receiverId != request.auth.uid
-          && request.resource.data.receiverId in conversationData(conversationId).participantIds
-          && request.resource.data.keys().hasOnly(['senderId', 'receiverId', 'content', 'sentAt', 'status', 'imageUrl'])
+          && request.resource.data.keys().hasOnly([
+            'messageId',
+            'conversationId',
+            'senderId',
+            'receiverId',
+            'text',
+            'content',
+            'sentAt',
+            'readAt',
+            'status',
+            'imageUrl'
+          ])
+          && (conversationData(conversationId).get('type', 'direct') == 'group'
+            || (request.resource.data.receiverId != request.auth.uid
+              && request.resource.data.receiverId in conversationData(conversationId).participantIds))
           && request.resource.data.content is string
           && request.resource.data.content.size() > 0
           && request.resource.data.content.size() <= 2000
           && (!('imageUrl' in request.resource.data) || request.resource.data.imageUrl == null || request.resource.data.imageUrl is string)
           && request.resource.data.sentAt == request.time
+          && request.resource.data.get('readAt', null) == null
           && request.resource.data.status == 'sent';
 
-        // Only the receiver may advance delivery/read status.
-        allow update: if isParticipant(conversationId)
-          && resource.data.receiverId == request.auth.uid
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-          && request.resource.data.status in ['delivered', 'read'];
+        // Direct chat: receiver marks read + readAt.
+        // Group chat: participant updates only their own readBy[uid] timestamp.
+        allow update: if isParticipant(conversationId) && (
+          (
+            resource.data.receiverId == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'readAt'])
+            && request.resource.data.status in ['delivered', 'read']
+            && (request.resource.data.status != 'read' || request.resource.data.readAt == request.time)
+          )
+          || (
+            conversationData(conversationId).get('type', 'direct') == 'group'
+            && request.auth.uid != resource.data.senderId
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy'])
+            && request.resource.data.readBy.diff(resource.data.get('readBy', {})).affectedKeys().hasOnly([request.auth.uid])
+            && request.resource.data.readBy[request.auth.uid] == request.time
+          )
+        );
 
         // Deletion is done only by the scheduled cleanup Cloud Function (Admin SDK).
         allow delete: if false;

@@ -19,6 +19,30 @@ val keystoreProperties = Properties().apply {
         keystorePropertiesFile.inputStream().use { load(it) }
     }
 }
+val localPropertiesFile = rootProject.file("local.properties")
+val localProperties = Properties().apply {
+    if (localPropertiesFile.exists()) {
+        localPropertiesFile.inputStream().use { load(it) }
+    }
+}
+val notificationBackendUrl = (
+    (project.findProperty("NOTIFICATION_BACKEND_URL") as? String)
+        ?: localProperties.getProperty("NOTIFICATION_BACKEND_URL")
+        ?: System.getenv("NOTIFICATION_BACKEND_URL")
+        ?: ""
+    ).trim().trimEnd('/')
+val escapedNotificationBackendUrl = notificationBackendUrl
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+val oneSignalAppId = (
+    (project.findProperty("ONESIGNAL_APP_ID") as? String)
+        ?: localProperties.getProperty("ONESIGNAL_APP_ID")
+        ?: System.getenv("ONESIGNAL_APP_ID")
+        ?: ""
+    ).trim()
+val escapedOneSignalAppId = oneSignalAppId
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
 
 android {
     namespace = "com.connectpay.app"
@@ -32,8 +56,10 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("long", "DEMO_STARTING_BALANCE_MINOR", "100000L")
+        buildConfigField("long", "DEMO_STARTING_BALANCE_MINOR", "500000L")
         buildConfigField("int", "MESSAGE_RETENTION_DAYS", "15")
+        buildConfigField("String", "NOTIFICATION_BACKEND_URL", "\"$escapedNotificationBackendUrl\"")
+        buildConfigField("String", "ONESIGNAL_APP_ID", "\"$escapedOneSignalAppId\"")
     }
 
     signingConfigs {
@@ -103,6 +129,13 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     implementation(libs.coil.compose)
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
+    implementation(libs.mlkit.barcode.scanning)
+    implementation(libs.zxing.core)
+    implementation(libs.guava.android)
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)
@@ -113,6 +146,7 @@ dependencies {
     implementation(libs.firebase.messaging)
     implementation(libs.firebase.storage)
     implementation(libs.firebase.functions)
+    implementation(libs.onesignal)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

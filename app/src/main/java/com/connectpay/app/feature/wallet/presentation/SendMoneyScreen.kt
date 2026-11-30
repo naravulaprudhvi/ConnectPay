@@ -156,8 +156,8 @@ fun SendMoneyScreen(
             ConnectPayTextField(
                 value = state.amountInput,
                 onValueChange = viewModel::updateAmount,
-                label = "Amount (DEMO)",
-                placeholder = "e.g. 25.00",
+                label = "Amount (₹)",
+                placeholder = "e.g. 250.00",
                 keyboardType = KeyboardType.Decimal,
                 imeAction = ImeAction.Done,
                 errorText = state.amountError,
@@ -168,10 +168,10 @@ fun SendMoneyScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                listOf("10.00", "25.00", "50.00", "100.00").forEach { preset ->
+                listOf("50.00", "100.00", "250.00", "500.00").forEach { preset ->
                     AssistChip(
                         onClick = { viewModel.updateAmount(preset) },
-                        label = { Text("$preset DEMO") },
+                        label = { Text("₹$preset") },
                     )
                 }
             }

@@ -1,59 +1,188 @@
+import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { logger } from "firebase-functions/v2";
-import { defineInt } from "firebase-functions/params";
+import { defineInt, defineString } from "firebase-functions/params";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import * as functionsV1 from "firebase-functions/v1";
 import {
   CURRENCY_CODE,
+  DEFAULT_DEMO_STARTING_BALANCE_MINOR,
+  DEFAULT_NEW_ACCOUNT_CUTOFF_ISO,
   computeTransferBalances,
   formatMinorCurrency,
+  isEligibleForWelcomeCredit,
   validateTransferInput,
 } from "./walletCore";
-import { dispatchPaymentFailedNotification, dispatchPaymentSuccessNotifications } from "./notifications";
+import {
+  dispatchAccountActivityNotification,
+  dispatchPaymentFailedNotification,
+  dispatchPaymentSuccessNotifications,
+} from "./notifications";
 
 const DEMO_STARTING_BALANCE_MINOR = defineInt("DEMO_STARTING_BALANCE_MINOR", {
-  default: 100_000,
-  description: "Starting simulated wallet balance in minor units (100000 = 1,000.00 DEMO).",
+  default: DEFAULT_DEMO_STARTING_BALANCE_MINOR,
+  description: "Starting simulated wallet balance in paise (500000 = ₹5,000.00).",
 });
 
-async function initializeWalletIfMissing(uid: string): Promise<void> {
+const NEW_ACCOUNT_CUTOFF_ISO = defineString("NEW_ACCOUNT_CUTOFF_ISO", {
+  default: DEFAULT_NEW_ACCOUNT_CUTOFF_ISO,
+  description:
+    "ISO-8601 timestamp separating existing pre-reset Auth accounts from newly registered accounts.",
+});
+
+export interface WalletInitResult {
+  credited: boolean;
+  recoveryNeeded: boolean;
+}
+
+/**
+ * Credits ₹5,000 exactly once for a newly created account inside an atomic transaction.
+ * Never duplicates if called multiple times.
+ */
+async function creditNewAccountWelcomeBonus(uid: string): Promise<WalletInitResult> {
   const db = getFirestore();
   const walletRef = db.collection("wallets").doc(uid);
+  const demoCreditTxRef = db.collection("transactions").doc(`demo_credit_${uid}`);
   const startingBalance = DEMO_STARTING_BALANCE_MINOR.value();
 
-  await db.runTransaction(async (tx) => {
-    const snap = await tx.get(walletRef);
-    if (snap.exists) return;
+  const credited = await db.runTransaction(async (tx) => {
+    const [walletSnap, creditSnap] = await Promise.all([
+      tx.get(walletRef),
+      tx.get(demoCreditTxRef),
+    ]);
+
+    if (creditSnap.exists || walletSnap.exists) {
+      return false;
+    }
+
     tx.set(walletRef, {
       userId: uid,
       balanceMinor: startingBalance,
       currencyCode: CURRENCY_CODE,
+      initialized: true,
+      initialDemoCredited: true,
+      recoveryNeeded: false,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    tx.set(demoCreditTxRef, {
+      userId: uid,
+      type: "DEMO_CREDIT",
+      senderId: "SYSTEM_DEMO",
+      receiverId: uid,
+      participantIds: [uid],
+      amountMinor: startingBalance,
+      currencyCode: CURRENCY_CODE,
+      status: "SUCCESS",
+      description: "Welcome bonus – Initial demo wallet credit",
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    return true;
+  });
+
+  if (credited) {
+    await dispatchAccountActivityNotification({
+      uid,
+      activityId: `demo_credit_${uid}`,
+      title: "Welcome Bonus Credited",
+      body: `Your ConnectPay wallet has been credited with ${formatMinorCurrency(startingBalance)} simulated demo balance.`,
+    });
+  }
+  return { credited, recoveryNeeded: false };
+}
+
+/**
+ * Safely provisions a ₹0.00 recovery wallet record for an existing pre-reset account
+ * whose Firestore data was wiped, without inventing a balance or duplicating DEMO_CREDIT.
+ */
+async function provisionPreResetRecoveryWallet(uid: string): Promise<WalletInitResult> {
+  const db = getFirestore();
+  const walletRef = db.collection("wallets").doc(uid);
+  const demoCreditTxRef = db.collection("transactions").doc(`demo_credit_${uid}`);
+
+  await db.runTransaction(async (tx) => {
+    const [walletSnap, creditSnap] = await Promise.all([
+      tx.get(walletRef),
+      tx.get(demoCreditTxRef),
+    ]);
+    if (walletSnap.exists || creditSnap.exists) return;
+
+    tx.set(walletRef, {
+      userId: uid,
+      balanceMinor: 0,
+      currencyCode: CURRENCY_CODE,
+      initialized: true,
+      initialDemoCredited: false,
+      recoveryNeeded: true,
+      recoveryReason: "PRE_RESET_ACCOUNT_MISSING_WALLET",
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     });
   });
+
+  return { credited: false, recoveryNeeded: true };
 }
 
 /**
- * Auth trigger: creates `wallets/{uid}` with the configured demo starting balance
- * whenever a new Firebase user signs up.
+ * Resolves wallet initialization idempotently for any signed-in user:
+ * - If wallet already exists, returns immediately with no additional credit.
+ * - If wallet is missing, verifies Firebase Auth `creationTime` against `NEW_ACCOUNT_CUTOFF_ISO`
+ *   so only genuinely new accounts receive ₹5,000, while existing pre-reset accounts receive a
+ *   safe recovery state with ₹0.00 and no fabricated balance.
  */
-export const createWalletOnSignup = functionsV1.auth.user().onCreate(async (user) => {
-  await initializeWalletIfMissing(user.uid);
-  logger.info("Initialized simulated wallet on signup", { uid: user.uid });
-});
+export async function initializeWalletIfMissing(uid: string): Promise<WalletInitResult> {
+  const db = getFirestore();
+  const existingWallet = await db.collection("wallets").doc(uid).get();
+  if (existingWallet.exists) {
+    return {
+      credited: false,
+      recoveryNeeded: existingWallet.get("recoveryNeeded") === true,
+    };
+  }
+
+  const userRecord = await getAuth().getUser(uid);
+  const creationMillis = userRecord.metadata.creationTime
+    ? Date.parse(userRecord.metadata.creationTime)
+    : null;
+  const parsedCutoff = Date.parse(NEW_ACCOUNT_CUTOFF_ISO.value());
+  const cutoffMillis = Number.isFinite(parsedCutoff)
+    ? parsedCutoff
+    : Date.parse(DEFAULT_NEW_ACCOUNT_CUTOFF_ISO);
+
+  if (isEligibleForWelcomeCredit(creationMillis, cutoffMillis)) {
+    return creditNewAccountWelcomeBonus(uid);
+  }
+
+  logger.warn("Pre-reset account missing wallet in recreated Firestore; skipping welcome credit", {
+    uid,
+    creationTime: userRecord.metadata.creationTime,
+  });
+  return provisionPreResetRecoveryWallet(uid);
+}
 
 /**
- * Callable fallback so the app can ensure a wallet exists for the signed-in user
- * even if the user signed up before Functions deployment.
+ * Auth trigger: runs once when a new Firebase Auth user is created, crediting ₹5,000
+ * and creating the `DEMO_CREDIT` ledger record.
+ */
+export const createWalletOnSignup = functionsV1
+  .region("us-central1")
+  .auth.user()
+  .onCreate(async (user) => {
+    const result = await creditNewAccountWelcomeBonus(user.uid);
+    logger.info("createWalletOnSignup executed", { uid: user.uid, ...result });
+  });
+
+/**
+ * Idempotent callable that checks/initializes `wallets/{uid}` safely on registration or login.
  */
 export const ensureWallet = onCall(async (request) => {
   const uid = request.auth?.uid;
   if (!uid) {
     throw new HttpsError("unauthenticated", "Authentication is required.");
   }
-  await initializeWalletIfMissing(uid);
-  return { ok: true };
+  const result = await initializeWalletIfMissing(uid);
+  return { ok: true, ...result };
 });
 
 /**
@@ -90,11 +219,15 @@ export const transferMoney = onCall(async (request) => {
     throw new HttpsError("not-found", "Recipient account not found.");
   }
 
+  await Promise.all([
+    initializeWalletIfMissing(validated.senderId),
+    initializeWalletIfMissing(validated.receiverId),
+  ]);
+
   const senderWalletRef = db.collection("wallets").doc(validated.senderId);
   const receiverWalletRef = db.collection("wallets").doc(validated.receiverId);
   const idempotencyRef = db.collection("idempotencyKeys").doc(validated.idempotencyDocId);
   const txRef = db.collection("transactions").doc();
-  const startingBalance = DEMO_STARTING_BALANCE_MINOR.value();
 
   let outcome: { transactionId: string; duplicate: boolean };
   try {
@@ -114,12 +247,8 @@ export const transferMoney = onCall(async (request) => {
         tx.get(receiverWalletRef),
       ]);
 
-      const senderBalance = senderWalletSnap.exists
-        ? (senderWalletSnap.get("balanceMinor") as number) ?? 0
-        : startingBalance;
-      const receiverBalance = receiverWalletSnap.exists
-        ? (receiverWalletSnap.get("balanceMinor") as number) ?? 0
-        : startingBalance;
+      const senderBalance = (senderWalletSnap.get("balanceMinor") as number | undefined) ?? 0;
+      const receiverBalance = (receiverWalletSnap.get("balanceMinor") as number | undefined) ?? 0;
 
       const { newSenderBalanceMinor, newReceiverBalanceMinor } = computeTransferBalances(
         senderBalance,
@@ -127,43 +256,25 @@ export const transferMoney = onCall(async (request) => {
         validated.amountMinor
       );
 
-      if (senderWalletSnap.exists) {
-        tx.update(senderWalletRef, {
-          balanceMinor: newSenderBalanceMinor,
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-      } else {
-        tx.set(senderWalletRef, {
-          userId: validated.senderId,
-          balanceMinor: newSenderBalanceMinor,
-          currencyCode: CURRENCY_CODE,
-          createdAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-      }
+      tx.update(senderWalletRef, {
+        balanceMinor: newSenderBalanceMinor,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
 
-      if (receiverWalletSnap.exists) {
-        tx.update(receiverWalletRef, {
-          balanceMinor: newReceiverBalanceMinor,
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-      } else {
-        tx.set(receiverWalletRef, {
-          userId: validated.receiverId,
-          balanceMinor: newReceiverBalanceMinor,
-          currencyCode: CURRENCY_CODE,
-          createdAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-      }
+      tx.update(receiverWalletRef, {
+        balanceMinor: newReceiverBalanceMinor,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
 
       tx.set(txRef, {
+        type: "P2P_TRANSFER",
         senderId: validated.senderId,
         receiverId: validated.receiverId,
         participantIds: [validated.senderId, validated.receiverId],
         amountMinor: validated.amountMinor,
         currencyCode: CURRENCY_CODE,
         status: "completed",
+        description: "Direct wallet transfer",
         idempotencyKey: validated.idempotencyKey,
         createdAt: FieldValue.serverTimestamp(),
       });

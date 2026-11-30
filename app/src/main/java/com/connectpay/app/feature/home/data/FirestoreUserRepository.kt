@@ -141,7 +141,10 @@ class FirestoreUserRepository(private val firebase: FirebaseProvider) : UserRepo
     override suspend fun syncNotificationPreferences(
         uid: String,
         messageNotificationsEnabled: Boolean,
+        groupNotificationsEnabled: Boolean,
         paymentNotificationsEnabled: Boolean,
+        requestNotificationsEnabled: Boolean,
+        accountNotificationsEnabled: Boolean,
         showMessagePreviewInNotifications: Boolean,
     ): Result<Unit> = suspendRunCatching {
         if (!firebase.isConfigured) return@suspendRunCatching Unit
@@ -151,7 +154,10 @@ class FirestoreUserRepository(private val firebase: FirebaseProvider) : UserRepo
             .update(
                 mapOf(
                     "messageNotificationsEnabled" to messageNotificationsEnabled,
+                    "groupNotificationsEnabled" to groupNotificationsEnabled,
                     "paymentNotificationsEnabled" to paymentNotificationsEnabled,
+                    "requestNotificationsEnabled" to requestNotificationsEnabled,
+                    "accountNotificationsEnabled" to accountNotificationsEnabled,
                     "showMessagePreviewInNotifications" to showMessagePreviewInNotifications,
                 ),
             )

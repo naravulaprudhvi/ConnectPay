@@ -12,5 +12,6 @@ class ConnectPayApp : Application() {
         super.onCreate()
         container = AppContainer(this)
         NotificationChannels.create(this)
+        container.oneSignalManager.initialize(this)
     }
 }

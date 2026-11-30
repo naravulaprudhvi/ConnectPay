@@ -22,6 +22,7 @@ data class ContactsUiData(
     val users: List<UserProfile> = emptyList(),
     val query: String = "",
     val openingChatUserId: String? = null,
+    val isCreatingGroup: Boolean = false,
     val actionError: String? = null,
 )
 
@@ -33,6 +34,7 @@ class ContactsViewModel(
 
     private val searchQuery = MutableStateFlow("")
     private val openingUserId = MutableStateFlow<String?>(null)
+    private val creatingGroup = MutableStateFlow(false)
     private val actionError = MutableStateFlow<String?>(null)
 
     private val _uiState = MutableStateFlow<UiState<ContactsUiData>>(UiState.Loading)
@@ -76,6 +78,36 @@ class ContactsViewModel(
         }
     }
 
+    fun createGroup(title: String, memberIds: List<String>, onCreated: (String) -> Unit) {
+        val currentUid = authRepository.currentUserId
+        if (currentUid == null) {
+            actionError.value = "Sign in to create a group."
+            return
+        }
+        if (title.trim().length < 2) {
+            actionError.value = "Group name must be at least 2 characters."
+            return
+        }
+        if (memberIds.isEmpty()) {
+            actionError.value = "Select at least one contact for the group."
+            return
+        }
+        viewModelScope.launch {
+            creatingGroup.value = true
+            actionError.value = null
+            chatRepository.createGroupConversation(title, currentUid, memberIds).fold(
+                onSuccess = { gid ->
+                    creatingGroup.value = false
+                    onCreated(gid)
+                },
+                onFailure = { e ->
+                    creatingGroup.value = false
+                    actionError.value = e.localizedMessage ?: "Failed to create group."
+                },
+            )
+        }
+    }
+
     private fun loadUsers() {
         observeJob?.cancel()
         if (!authRepository.isFirebaseConfigured || authRepository.currentUserId == null) {
@@ -88,8 +120,9 @@ class ContactsViewModel(
                 userRepository.observeRegisteredUsers(excludeUid = authRepository.currentUserId),
                 searchQuery,
                 openingUserId,
+                creatingGroup,
                 actionError,
-            ) { users, query, openingId, err ->
+            ) { users, query, openingId, isGroupBusy, err ->
                 val clean = query.trim().lowercase(Locale.US)
                 val filtered = if (clean.isEmpty()) {
                     users
@@ -103,6 +136,7 @@ class ContactsViewModel(
                     users = filtered,
                     query = query,
                     openingChatUserId = openingId,
+                    isCreatingGroup = isGroupBusy,
                     actionError = err,
                 )
             }

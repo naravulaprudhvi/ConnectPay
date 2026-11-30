@@ -1,5 +1,6 @@
 package com.connectpay.app.feature.home.presentation
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -16,10 +18,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -27,8 +33,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
@@ -50,7 +60,27 @@ fun ContactsScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    Scaffold(modifier = modifier, topBar = { ConnectPayTopBar(title = "Contacts") }) { padding ->
+    var showCreateGroupDialog by remember { mutableStateOf(false) }
+    var groupTitle by remember { mutableStateOf("") }
+    var selectedGroupMembers by remember { mutableStateOf(setOf<String>()) }
+
+    val users = (state as? com.connectpay.app.core.common.UiState.Success)?.data?.users.orEmpty()
+
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            ConnectPayTopBar(
+                title = "Contacts",
+                actions = {
+                    if (users.isNotEmpty()) {
+                        IconButton(onClick = { showCreateGroupDialog = true }) {
+                            Icon(Icons.Default.GroupAdd, contentDescription = "Create Group Chat")
+                        }
+                    }
+                },
+            )
+        },
+    ) { padding ->
         UiStateHost(state = state, onRetry = viewModel::retry, modifier = Modifier.padding(padding)) { data ->
             Column(
                 modifier = Modifier
@@ -94,7 +124,7 @@ fun ContactsScreen(
                     EmptyState(
                         title = if (data.query.isBlank()) "No registered contacts yet" else "No matching users",
                         message = if (data.query.isBlank()) {
-                            "Register a second account on another device to chat and transfer demo funds."
+                            "Register a second account on another device to chat, form groups, and transfer simulated funds."
                         } else {
                             "Try another username or email address."
                         },
@@ -118,6 +148,72 @@ fun ContactsScreen(
                 }
             }
         }
+    }
+
+    if (showCreateGroupDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateGroupDialog = false },
+            title = { Text("New Group Conversation") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ConnectPayTextField(
+                        value = groupTitle,
+                        onValueChange = { groupTitle = it },
+                        label = "Group Name",
+                        placeholder = "e.g. Weekend Trip",
+                    )
+                    Text("Select members", style = MaterialTheme.typography.labelLarge)
+                    LazyColumn(modifier = Modifier.heightIn(max = 240.dp)) {
+                        items(users, key = { it.uid }) { user ->
+                            val checked = user.uid in selectedGroupMembers
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedGroupMembers = if (checked) {
+                                            selectedGroupMembers - user.uid
+                                        } else {
+                                            selectedGroupMembers + user.uid
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = {
+                                        selectedGroupMembers = if (checked) {
+                                            selectedGroupMembers - user.uid
+                                        } else {
+                                            selectedGroupMembers + user.uid
+                                        }
+                                    },
+                                )
+                                Text(user.username, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = groupTitle.trim().length >= 2 && selectedGroupMembers.isNotEmpty(),
+                    onClick = {
+                        val titleToCreate = groupTitle
+                        val membersToAdd = selectedGroupMembers.toList()
+                        showCreateGroupDialog = false
+                        groupTitle = ""
+                        selectedGroupMembers = emptySet()
+                        viewModel.createGroup(titleToCreate, membersToAdd, onOpenChat)
+                    },
+                ) {
+                    Text("Create")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateGroupDialog = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

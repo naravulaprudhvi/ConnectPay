@@ -1,6 +1,18 @@
 package com.connectpay.app.feature.notifications.domain.model
 
-enum class NotificationType { NEW_MESSAGE, MONEY_RECEIVED, PAYMENT_SENT, PAYMENT_FAILED }
+enum class NotificationType {
+    NEW_MESSAGE,
+    GROUP_MESSAGE,
+    MONEY_RECEIVED,
+    PAYMENT_SENT,
+    PAYMENT_FAILED,
+    PAYMENT_REQUEST_CREATED,
+    PAYMENT_REQUEST_PAID,
+    PAYMENT_REQUEST_EXPIRED,
+    FRIEND_REQUEST,
+    FRIEND_REQUEST_ACCEPTED,
+    ACCOUNT_ACTIVITY,
+}
 
 data class AppNotification(
     val id: String,

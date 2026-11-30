@@ -1,5 +1,6 @@
 package com.connectpay.app.feature.authentication.data
 
+import android.util.Log
 import com.connectpay.app.core.common.suspendRunCatching
 import com.connectpay.app.core.firebase.FirebaseProvider
 import com.connectpay.app.core.firebase.FirestorePaths
@@ -95,6 +96,7 @@ class FirebaseAuthRepository(
             }
 
             val profile = mapOf(
+                "uid" to uid,
                 "username" to cleanName,
                 "usernameLower" to cleanName.lowercase(Locale.US),
                 "email" to cleanEmail,
@@ -113,6 +115,7 @@ class FirebaseAuthRepository(
             }
 
             runCatching { onAuthenticated(uid) }
+                .onFailure { err -> Log.w(TAG, "Post-register sync failed for uid=$uid: ${err.message}") }
             Unit
         }.mapFailure()
 
@@ -125,6 +128,7 @@ class FirebaseAuthRepository(
             val user = checkNotNull(authResult.user) { "Login succeeded but no user was returned." }
             ensureUserProfileExists(user.uid, user.displayName, user.email ?: cleanEmail)
             runCatching { onAuthenticated(user.uid) }
+                .onFailure { err -> Log.w(TAG, "Post-login sync failed for uid=${user.uid}: ${err.message}") }
             Unit
         }.mapFailure()
 
@@ -133,6 +137,7 @@ class FirebaseAuthRepository(
         val uid = firebase.auth.currentUser?.uid
         if (uid != null) {
             runCatching { onBeforeSignOut(uid) }
+                .onFailure { err -> Log.w(TAG, "Pre-signout token cleanup failed for uid=$uid: ${err.message}") }
         }
         firebase.auth.signOut()
     }
@@ -146,6 +151,7 @@ class FirebaseAuthRepository(
             val normalizedName = if (fallbackName.length < 3) fallbackName.padEnd(3, '_') else fallbackName
             docRef.set(
                 mapOf(
+                    "uid" to uid,
                     "username" to normalizedName,
                     "usernameLower" to normalizedName.lowercase(Locale.US),
                     "email" to email.lowercase(Locale.US),
@@ -167,6 +173,10 @@ class FirebaseAuthRepository(
         is FirebaseAuthInvalidUserException -> "No account found for this email address."
         is FirebaseNetworkException -> "Network error. Check your internet connection and try again."
         else -> error.localizedMessage ?: "Authentication failed. Please try again."
+    }
+
+    private companion object {
+        const val TAG = "ConnectPayAuth"
     }
 }
 

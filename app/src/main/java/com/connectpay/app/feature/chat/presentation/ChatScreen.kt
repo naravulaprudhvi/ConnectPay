@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -34,7 +35,10 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,6 +50,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,16 +63,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.connectpay.app.core.common.DateTimeFormatter
+import com.connectpay.app.core.common.MoneyFormatter
 import com.connectpay.app.core.common.UiState
 import com.connectpay.app.feature.chat.domain.model.Message
 import com.connectpay.app.feature.chat.domain.model.MessageStatus
+import com.connectpay.app.feature.requests.domain.model.GroupPaymentRequest
+import com.connectpay.app.feature.requests.domain.model.RequestStatus
 import com.connectpay.app.ui.components.ConnectPayTopBar
 import com.connectpay.app.ui.components.EmptyState
+import com.connectpay.app.ui.components.StatusBadge
 import com.connectpay.app.ui.components.UiStateHost
 import com.connectpay.app.ui.components.UserAvatar
 import com.connectpay.app.ui.theme.LocalConnectPayColors
@@ -77,15 +87,22 @@ fun ChatScreen(
     viewModel: ChatViewModel,
     onBack: () -> Unit,
     onSendMoney: (receiverId: String) -> Unit,
+    onCreateGroupRequest: (conversationId: String) -> Unit,
+    onOpenGroupRequest: (requestId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val data = (state as? UiState.Success)?.data
-    val otherName = data?.otherUser?.username ?: "Chat"
+    val topBarTitle = when {
+        data == null -> "Chat"
+        data.isGroup -> data.conversation?.title ?: "Group Chat"
+        else -> data.otherUser?.username ?: "Chat"
+    }
 
     var draftText by rememberSaveable { mutableStateOf("") }
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
     var previewImageUrl by remember { mutableStateOf<String?>(null) }
+    var showGroupInfo by remember { mutableStateOf(false) }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -97,22 +114,31 @@ fun ChatScreen(
         modifier = modifier,
         topBar = {
             ConnectPayTopBar(
-                title = otherName,
+                title = topBarTitle,
                 onBack = onBack,
                 actions = {
-                    val otherId = data?.otherUserId
-                    if (!otherId.isNullOrBlank()) {
-                        IconButton(onClick = { onSendMoney(otherId) }) {
-                            Icon(Icons.Default.AttachMoney, contentDescription = "Send money to $otherName")
+                    if (data?.isGroup == true) {
+                        IconButton(onClick = { onCreateGroupRequest(data.conversationId) }) {
+                            Icon(Icons.Default.QrCode2, contentDescription = "Request Money (QR)")
                         }
-                    }
-                    if (data?.otherUser != null) {
-                        Box(modifier = Modifier.padding(end = 10.dp)) {
-                            UserAvatar(
-                                displayName = data.otherUser.username,
-                                photoUrl = data.otherUser.photoUrl,
-                                size = 34.dp,
-                            )
+                        IconButton(onClick = { showGroupInfo = true }) {
+                            Icon(Icons.Default.Info, contentDescription = "Group Info")
+                        }
+                    } else {
+                        val otherId = data?.otherUserId
+                        if (!otherId.isNullOrBlank()) {
+                            IconButton(onClick = { onSendMoney(otherId) }) {
+                                Icon(Icons.Default.AttachMoney, contentDescription = "Send money")
+                            }
+                        }
+                        if (data?.otherUser != null) {
+                            Box(modifier = Modifier.padding(end = 10.dp)) {
+                                UserAvatar(
+                                    displayName = data.otherUser.username,
+                                    photoUrl = data.otherUser.photoUrl,
+                                    size = 34.dp,
+                                )
+                            }
                         }
                     }
                 },
@@ -138,11 +164,11 @@ fun ChatScreen(
                     .navigationBarsPadding(),
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -150,13 +176,34 @@ fun ChatScreen(
                             imageVector = Icons.Default.Schedule,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                         Text(
-                            text = "Messages auto-delete 15 days after creation. Payments remain permanent.",
+                            text = if (chatData.isGroup) {
+                                "${chatData.conversation?.participantIds?.size ?: 0} members · Messages auto-delete after 15 days"
+                            } else {
+                                "Messages auto-delete 15 days after creation. Payments remain permanent."
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
+                    }
+                }
+
+                if (chatData.isGroup && chatData.groupRequests.isNotEmpty()) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(chatData.groupRequests, key = { it.id }) { req ->
+                            GroupRequestMiniCard(
+                                request = req,
+                                onClick = { onOpenGroupRequest(req.id) },
+                            )
+                        }
                     }
                 }
 
@@ -164,7 +211,11 @@ fun ChatScreen(
                     if (chatData.messages.isEmpty()) {
                         EmptyState(
                             title = "Start the conversation",
-                            message = "Send a message or photo to ${chatData.otherUser?.username ?: "your contact"}.",
+                            message = if (chatData.isGroup) {
+                                "Send a message or tap the QR icon above to request money from the group."
+                            } else {
+                                "Send a message or photo to ${chatData.otherUser?.username ?: "your contact"}."
+                            },
                             icon = Icons.AutoMirrored.Filled.Chat,
                         )
                     } else {
@@ -175,9 +226,15 @@ fun ChatScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(chatData.messages, key = { it.id }) { message ->
+                                val senderName = chatData.memberDirectory[message.senderId]?.username
+                                val groupOtherCount = ((chatData.conversation?.participantIds?.size ?: 1) - 1)
+                                    .coerceAtLeast(1)
                                 MessageBubble(
                                     message = message,
                                     isMine = message.senderId == chatData.currentUserId,
+                                    isGroup = chatData.isGroup,
+                                    senderName = senderName,
+                                    groupOtherCount = groupOtherCount,
                                     onImageClick = { url -> previewImageUrl = url },
                                 )
                             }
@@ -267,7 +324,7 @@ fun ChatScreen(
                             onValueChange = { draftText = it },
                             placeholder = { Text("Message...") },
                             maxLines = 4,
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(20.dp),
                             enabled = !chatData.isSending,
                             modifier = Modifier.weight(1f),
                         )
@@ -298,6 +355,52 @@ fun ChatScreen(
                 }
             }
         }
+    }
+
+    if (showGroupInfo && data != null) {
+        AlertDialog(
+            onDismissRequest = { showGroupInfo = false },
+            title = { Text(data.conversation?.title ?: "Group Info") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "${data.conversation?.participantIds?.size ?: 0} members",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    data.conversation?.participantIds.orEmpty().forEach { uid ->
+                        val member = data.memberDirectory[uid]
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            UserAvatar(
+                                displayName = member?.username ?: "Member",
+                                photoUrl = member?.photoUrl,
+                                size = 32.dp,
+                            )
+                            Text(
+                                text = (member?.username ?: uid) + if (uid == data.currentUserId) " (You)" else "",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showGroupInfo = false
+                        onCreateGroupRequest(data.conversationId)
+                    },
+                ) {
+                    Text("Request Money")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGroupInfo = false }) { Text("Close") }
+            },
+        )
     }
 
     previewImageUrl?.let { url ->
@@ -331,19 +434,79 @@ fun ChatScreen(
 }
 
 @Composable
+private fun GroupRequestMiniCard(
+    request: GroupPaymentRequest,
+    onClick: () -> Unit,
+) {
+    val semantic = LocalConnectPayColors.current
+    val now = System.currentTimeMillis()
+    val effectiveStatus = when {
+        request.status == RequestStatus.COMPLETED -> RequestStatus.COMPLETED
+        request.status == RequestStatus.EXPIRED || now > request.expiresAtMillis -> RequestStatus.EXPIRED
+        else -> RequestStatus.ACTIVE
+    }
+    val (label, bg, fg) = when (effectiveStatus) {
+        RequestStatus.COMPLETED -> Triple("Completed", semantic.successContainer, semantic.success)
+        RequestStatus.EXPIRED -> Triple("Expired", semantic.dangerContainer, semantic.danger)
+        RequestStatus.ACTIVE -> Triple("Active QR", semantic.warningContainer, semantic.warning)
+    }
+    Card(
+        modifier = Modifier
+            .width(230.dp)
+            .clickable(onClick = onClick),
+        shape = MaterialTheme.shapes.small,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = request.description,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(6.dp))
+                StatusBadge(text = label, containerColor = bg, contentColor = fg)
+            }
+            Text(
+                text = "${MoneyFormatter.format(request.collectedAmountMinor)} / ${MoneyFormatter.format(request.totalAmountMinor)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = "Tap to view QR & statuses",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
 private fun MessageBubble(
     message: Message,
     isMine: Boolean,
+    isGroup: Boolean,
+    senderName: String?,
+    groupOtherCount: Int,
     onImageClick: (String) -> Unit,
 ) {
     val semantic = LocalConnectPayColors.current
     val containerColor = if (isMine) semantic.sentBubble else semantic.receivedBubble
     val contentColor = if (isMine) semantic.onSentBubble else semantic.onReceivedBubble
     val shape = RoundedCornerShape(
-        topStart = 18.dp,
-        topEnd = 18.dp,
-        bottomStart = if (isMine) 18.dp else 4.dp,
-        bottomEnd = if (isMine) 4.dp else 18.dp,
+        topStart = 14.dp,
+        topEnd = 14.dp,
+        bottomStart = if (isMine) 14.dp else 4.dp,
+        bottomEnd = if (isMine) 4.dp else 14.dp,
     )
 
     Row(
@@ -359,8 +522,15 @@ private fun MessageBubble(
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
+                if (isGroup && !isMine && !senderName.isNullOrBlank()) {
+                    Text(
+                        text = senderName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 if (!message.imageUrl.isNullOrBlank()) {
                     AsyncImage(
                         model = message.imageUrl,
@@ -369,7 +539,7 @@ private fun MessageBubble(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 120.dp, max = 220.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable { onImageClick(message.imageUrl) },
                     )
                 }
@@ -384,25 +554,37 @@ private fun MessageBubble(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    DateTimeFormatter.formatExpiryRemaining(message.expiresAtMillis)?.let { expiry ->
-                        Text(
-                            text = expiry,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = contentColor.copy(alpha = 0.65f),
-                        )
-                        Text(
-                            text = "·",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = contentColor.copy(alpha = 0.65f),
-                        )
-                    }
                     Text(
                         text = DateTimeFormatter.formatMessageTime(message.sentAtMillis),
                         style = MaterialTheme.typography.labelSmall,
                         color = contentColor.copy(alpha = 0.75f),
                     )
                     if (isMine) {
-                        MessageStatusIcon(status = message.status, tint = contentColor)
+                        if (isGroup) {
+                            val readByOthers = message.readBy.keys.count { it != message.senderId }
+                            if (readByOthers > 0) {
+                                Icon(
+                                    imageVector = Icons.Default.DoneAll,
+                                    contentDescription = "Read by $readByOthers",
+                                    tint = Color(0xFF38BDF8),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "$readByOthers/$groupOtherCount",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = contentColor.copy(alpha = 0.8f),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "Sent",
+                                    tint = contentColor.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        } else {
+                            MessageStatusIcon(status = message.status, tint = contentColor)
+                        }
                     }
                 }
             }
@@ -413,23 +595,17 @@ private fun MessageBubble(
 @Composable
 private fun MessageStatusIcon(status: MessageStatus, tint: Color) {
     when (status) {
-        MessageStatus.SENT -> Icon(
-            imageVector = Icons.Default.Check,
-            contentDescription = "Sent",
-            tint = tint.copy(alpha = 0.75f),
-            modifier = Modifier.size(14.dp),
-        )
-        MessageStatus.DELIVERED -> Icon(
-            imageVector = Icons.Default.DoneAll,
-            contentDescription = "Delivered",
-            tint = tint.copy(alpha = 0.75f),
-            modifier = Modifier.size(14.dp),
-        )
         MessageStatus.READ -> Icon(
             imageVector = Icons.Default.DoneAll,
             contentDescription = "Read",
-            tint = Color(0xFF93C5FD),
-            modifier = Modifier.size(14.dp),
+            tint = Color(0xFF38BDF8),
+            modifier = Modifier.size(15.dp),
+        )
+        MessageStatus.SENT, MessageStatus.DELIVERED -> Icon(
+            imageVector = Icons.Default.Check,
+            contentDescription = "Sent",
+            tint = tint.copy(alpha = 0.7f),
+            modifier = Modifier.size(15.dp),
         )
     }
 }

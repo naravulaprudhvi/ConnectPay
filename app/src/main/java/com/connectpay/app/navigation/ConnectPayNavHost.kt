@@ -44,10 +44,19 @@ import com.connectpay.app.feature.home.presentation.ContactsViewModel
 import com.connectpay.app.feature.home.presentation.HomeScreen
 import com.connectpay.app.feature.home.presentation.HomeViewModel
 import com.connectpay.app.feature.notifications.data.ActiveChatTracker
+import com.connectpay.app.feature.notifications.data.BatteryOptimizationHelper
+import com.connectpay.app.feature.notifications.data.NotificationDeepLinkParser
 import com.connectpay.app.feature.notifications.presentation.NotificationsScreen
 import com.connectpay.app.feature.notifications.presentation.NotificationsViewModel
 import com.connectpay.app.feature.profile.presentation.ProfileScreen
 import com.connectpay.app.feature.profile.presentation.ProfileViewModel
+import com.connectpay.app.feature.requests.presentation.CreateGroupRequestScreen
+import com.connectpay.app.feature.requests.presentation.CreateGroupRequestViewModel
+import com.connectpay.app.feature.requests.presentation.GroupRequestDetailScreen
+import com.connectpay.app.feature.requests.presentation.GroupRequestDetailViewModel
+import com.connectpay.app.feature.scanner.presentation.PaymentConfirmationScreen
+import com.connectpay.app.feature.scanner.presentation.PaymentConfirmationViewModel
+import com.connectpay.app.feature.scanner.presentation.QrScannerScreen
 import com.connectpay.app.feature.settings.presentation.SettingsScreen
 import com.connectpay.app.feature.settings.presentation.SettingsViewModel
 import com.connectpay.app.feature.transactions.presentation.TransactionHistoryScreen
@@ -60,6 +69,11 @@ import com.connectpay.app.feature.wallet.presentation.WalletViewModel
 data class NotificationDeepLink(
     val type: String,
     val conversationId: String? = null,
+    val requestId: String? = null,
+    val transactionId: String? = null,
+    val relatedUserId: String? = null,
+    val relatedId: String? = null,
+    val destination: String? = null,
 )
 
 @Composable
@@ -78,44 +92,50 @@ fun ConnectPayNavHost(
     val showBottomBar = BottomTab.entries.any { it.route == currentRoute }
 
     val context = LocalContext.current
+    val maybePromptBatteryOptimization = {
+        if (!BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context) &&
+            !container.preferences.hasPromptedBatteryOptimization()
+        ) {
+            container.preferences.markBatteryOptimizationPrompted()
+            BatteryOptimizationHelper.requestExemption(context)
+        }
+    }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { _ -> }
+    ) { _ ->
+        maybePromptBatteryOptimization()
+    }
 
-    // Sync FCM token & request Android 13+ notification permission whenever signed in.
+    // Sync FCM + OneSignal user identity, request Android 13+ notification permission, and request battery exemption once when signed in.
     LaunchedEffect(sessionState) {
         if (sessionState == SessionState.SignedIn) {
             container.authRepository.currentUserId?.let { uid ->
                 container.fcmTokenManager.syncCurrentToken(uid)
+                container.oneSignalManager.bindAuthenticatedUser(uid)
                 container.walletRepository.ensureWallet()
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            if (container.oneSignalManager.isConfigured) {
+                container.oneSignalManager.requestNotificationPermission(fallbackToSettings = false)
+                maybePromptBatteryOptimization()
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED
             ) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                maybePromptBatteryOptimization()
             }
         }
     }
 
-    // Handle deep-link navigation when tapping a push notification.
+    // Handle deep-link navigation when tapping an FCM or OneSignal push notification.
     LaunchedEffect(pendingDeepLink, sessionState, currentRoute) {
         if (pendingDeepLink != null && sessionState == SessionState.SignedIn &&
             currentRoute != null && currentRoute != Routes.SPLASH
         ) {
-            when (pendingDeepLink.type) {
-                "NEW_MESSAGE" -> {
-                    val cid = pendingDeepLink.conversationId
-                    if (!cid.isNullOrBlank()) {
-                        navController.navigate(Routes.chat(cid))
-                    } else {
-                        navController.navigate(Routes.NOTIFICATIONS)
-                    }
-                }
-                "MONEY_RECEIVED", "PAYMENT_SENT", "PAYMENT_FAILED" -> {
-                    navController.navigate(Routes.TRANSACTIONS)
-                }
-                else -> navController.navigate(Routes.NOTIFICATIONS)
+            val targetRoute = NotificationDeepLinkParser.resolveRoute(pendingDeepLink)
+            navController.navigate(targetRoute) {
+                launchSingleTop = true
             }
             onDeepLinkConsumed()
         }
@@ -204,6 +224,7 @@ fun ConnectPayNavHost(
                     onOpenNotifications = { navController.navigate(Routes.NOTIFICATIONS) },
                     onOpenTransactions = { navController.navigate(Routes.TRANSACTIONS) },
                     onOpenSendMoney = { navController.navigate(Routes.sendMoney()) },
+                    onOpenScanPay = { navController.navigate(Routes.QR_SCANNER) },
                     onOpenContacts = { navController.navigateToTab(Routes.CONTACTS) },
                     onOpenChat = { id -> navController.navigate(Routes.chat(id)) },
                 )
@@ -234,6 +255,7 @@ fun ConnectPayNavHost(
                 WalletScreen(
                     viewModel = walletViewModel,
                     onSendMoney = { navController.navigate(Routes.sendMoney()) },
+                    onScanPay = { navController.navigate(Routes.QR_SCANNER) },
                     onOpenTransactions = { navController.navigate(Routes.TRANSACTIONS) },
                 )
             }
@@ -278,12 +300,15 @@ fun ConnectPayNavHost(
                         authRepository = container.authRepository,
                         userRepository = container.userRepository,
                         chatRepository = container.chatRepository,
+                        paymentRequestRepository = container.paymentRequestRepository,
                     ),
                 )
                 ChatScreen(
                     viewModel = chatViewModel,
                     onBack = { navController.popBackStack() },
                     onSendMoney = { receiverId -> navController.navigate(Routes.sendMoney(receiverId)) },
+                    onCreateGroupRequest = { convId -> navController.navigate(Routes.createGroupRequest(convId)) },
+                    onOpenGroupRequest = { reqId -> navController.navigate(Routes.groupRequestDetail(reqId)) },
                 )
             }
             composable(
@@ -338,9 +363,103 @@ fun ConnectPayNavHost(
                 )
                 NotificationsScreen(
                     viewModel = notificationsViewModel,
+                    tokenManager = container.fcmTokenManager,
+                    oneSignalManager = container.oneSignalManager,
+                    currentUserId = container.authRepository.currentUserId,
                     onBack = { navController.popBackStack() },
                     onOpenChat = { cid -> navController.navigate(Routes.chat(cid)) },
                     onOpenTransactions = { navController.navigate(Routes.TRANSACTIONS) },
+                    onOpenGroupRequest = { reqId -> navController.navigate(Routes.groupRequestDetail(reqId)) },
+                    onOpenContacts = { navController.navigateToTab(Routes.CONTACTS) },
+                )
+            }
+            composable(Routes.QR_SCANNER) {
+                QrScannerScreen(
+                    paymentRequestRepository = container.paymentRequestRepository,
+                    onBack = { navController.popBackStack() },
+                    onRequestValidated = { reqId, expectedMinor ->
+                        navController.navigate(Routes.paymentConfirmation(reqId, expectedMinor)) {
+                            popUpTo(Routes.QR_SCANNER) { inclusive = true }
+                        }
+                    },
+                )
+            }
+            composable(
+                route = Routes.CREATE_GROUP_REQUEST,
+                arguments = listOf(navArgument(Routes.ARG_CONVERSATION_ID) { type = NavType.StringType }),
+            ) { entry ->
+                val cid = entry.arguments?.getString(Routes.ARG_CONVERSATION_ID).orEmpty()
+                val vm: CreateGroupRequestViewModel = viewModel(
+                    key = "create_req_$cid",
+                    factory = CreateGroupRequestViewModel.factory(
+                        conversationId = cid,
+                        authRepository = container.authRepository,
+                        userRepository = container.userRepository,
+                        chatRepository = container.chatRepository,
+                        paymentRequestRepository = container.paymentRequestRepository,
+                    ),
+                )
+                CreateGroupRequestScreen(
+                    viewModel = vm,
+                    onBack = { navController.popBackStack() },
+                    onCreated = { reqId ->
+                        navController.navigate(Routes.groupRequestDetail(reqId)) {
+                            popUpTo(Routes.CREATE_GROUP_REQUEST) { inclusive = true }
+                        }
+                    },
+                )
+            }
+            composable(
+                route = Routes.GROUP_REQUEST_DETAIL,
+                arguments = listOf(navArgument(Routes.ARG_REQUEST_ID) { type = NavType.StringType }),
+            ) { entry ->
+                val reqId = entry.arguments?.getString(Routes.ARG_REQUEST_ID).orEmpty()
+                val vm: GroupRequestDetailViewModel = viewModel(
+                    key = "req_detail_$reqId",
+                    factory = GroupRequestDetailViewModel.factory(
+                        requestId = reqId,
+                        authRepository = container.authRepository,
+                        paymentRequestRepository = container.paymentRequestRepository,
+                    ),
+                )
+                GroupRequestDetailScreen(
+                    viewModel = vm,
+                    onBack = { navController.popBackStack() },
+                    onPayNow = { id, expectedMinor ->
+                        navController.navigate(Routes.paymentConfirmation(id, expectedMinor))
+                    },
+                )
+            }
+            composable(
+                route = Routes.PAYMENT_CONFIRMATION,
+                arguments = listOf(
+                    navArgument(Routes.ARG_REQUEST_ID) { type = NavType.StringType },
+                    navArgument(Routes.ARG_PRESELECTED_AMOUNT) {
+                        type = NavType.LongType
+                        defaultValue = -1L
+                    },
+                ),
+            ) { entry ->
+                val reqId = entry.arguments?.getString(Routes.ARG_REQUEST_ID).orEmpty()
+                val rawAmt = entry.arguments?.getLong(Routes.ARG_PRESELECTED_AMOUNT) ?: -1L
+                val vm: PaymentConfirmationViewModel = viewModel(
+                    key = "pay_confirm_$reqId",
+                    factory = PaymentConfirmationViewModel.factory(
+                        requestId = reqId,
+                        preselectedAmountMinor = rawAmt.takeIf { it > 0L },
+                        authRepository = container.authRepository,
+                        walletRepository = container.walletRepository,
+                        paymentRequestRepository = container.paymentRequestRepository,
+                    ),
+                )
+                PaymentConfirmationScreen(
+                    viewModel = vm,
+                    onBack = { navController.popBackStack() },
+                    onViewTransactions = {
+                        navController.navigate(Routes.TRANSACTIONS) {
+                            popUpTo(Routes.PAYMENT_CONFIRMATION) { inclusive = true }
+                        }
+                    },
                 )
             }
             composable(Routes.SETTINGS) {
@@ -353,6 +472,7 @@ fun ConnectPayNavHost(
                 )
                 SettingsScreen(
                     viewModel = settingsViewModel,
+                    oneSignalManager = container.oneSignalManager,
                     onBack = { navController.popBackStack() },
                 )
             }

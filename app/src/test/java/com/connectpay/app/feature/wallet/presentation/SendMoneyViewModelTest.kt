@@ -101,7 +101,10 @@ class SendMoneyViewModelTest {
         override suspend fun syncNotificationPreferences(
             uid: String,
             messageNotificationsEnabled: Boolean,
+            groupNotificationsEnabled: Boolean,
             paymentNotificationsEnabled: Boolean,
+            requestNotificationsEnabled: Boolean,
+            accountNotificationsEnabled: Boolean,
             showMessagePreviewInNotifications: Boolean,
         ) = Result.success(Unit)
     }

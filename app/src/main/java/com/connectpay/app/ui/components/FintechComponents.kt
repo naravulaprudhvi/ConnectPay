@@ -1,5 +1,6 @@
 package com.connectpay.app.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -27,7 +29,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +39,7 @@ import coil.compose.AsyncImage
 import com.connectpay.app.core.common.DateTimeFormatter
 import com.connectpay.app.core.common.MoneyFormatter
 import com.connectpay.app.feature.transactions.domain.model.TransactionStatus
+import com.connectpay.app.feature.transactions.domain.model.TransactionType
 import com.connectpay.app.feature.transactions.domain.model.WalletTransaction
 import com.connectpay.app.ui.theme.LocalConnectPayColors
 
@@ -54,11 +56,7 @@ fun UserAvatar(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(semantic.walletGradientStart, semantic.walletGradientEnd),
-                ),
-            ),
+            .background(semantic.avatarBg),
         contentAlignment = Alignment.Center,
     ) {
         if (!photoUrl.isNullOrBlank()) {
@@ -73,7 +71,7 @@ fun UserAvatar(
                 text = initial,
                 color = Color.White,
                 style = if (size >= 56.dp) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
             )
         }
     }
@@ -84,59 +82,70 @@ fun WalletBalanceCard(
     balanceMinor: Long?,
     currencyCode: String,
     modifier: Modifier = Modifier,
-    subtitle: String = "Simulated Demo Wallet · No Real Money",
+    isInitializing: Boolean = false,
+    errorText: String? = null,
+    subtitle: String = "SIMULATED DEMO WALLET · NO REAL MONEY",
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val semantic = LocalConnectPayColors.current
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        border = BorderStroke(1.dp, semantic.walletBorder),
+        colors = CardDefaults.cardColors(containerColor = semantic.walletSurface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(semantic.walletGradientStart, semantic.walletGradientEnd),
-                    ),
-                )
                 .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Surface(
-                    shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.16f),
+                    shape = MaterialTheme.shapes.small,
+                    color = Color.White.copy(alpha = 0.12f),
                 ) {
                     Text(
                         text = subtitle,
-                        color = Color.White,
+                        color = Color.White.copy(alpha = 0.9f),
                         style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Available balance",
-                        color = Color.White.copy(alpha = 0.85f),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        text = if (balanceMinor != null) {
-                            MoneyFormatter.format(balanceMinor, currencyCode)
-                        } else {
-                            "Loading..."
-                        },
-                        color = Color.White,
-                        style = MaterialTheme.typography.displaySmall,
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    content = actions,
+                Icon(
+                    imageVector = Icons.Default.AccountBalanceWallet,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.8f),
+                    modifier = Modifier.size(20.dp),
                 )
             }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Available balance",
+                    color = Color.White.copy(alpha = 0.78f),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    text = when {
+                        balanceMinor != null -> MoneyFormatter.format(balanceMinor, currencyCode)
+                        isInitializing -> "Initializing..."
+                        errorText != null -> "Unavailable"
+                        else -> "Loading..."
+                    },
+                    color = Color.White,
+                    style = MaterialTheme.typography.displaySmall,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                content = actions,
+            )
         }
     }
 }
@@ -171,7 +180,7 @@ fun StatusBadge(
 ) {
     Surface(
         modifier = modifier,
-        shape = CircleShape,
+        shape = MaterialTheme.shapes.small,
         color = containerColor,
     ) {
         Text(
@@ -192,12 +201,22 @@ fun TransactionRow(
     onClick: (() -> Unit)? = null,
 ) {
     val semantic = LocalConnectPayColors.current
-    val isOutgoing = transaction.senderId == currentUserId
+    val isDemoCredit = transaction.type == TransactionType.DEMO_CREDIT
+    val isOutgoing = !isDemoCredit && transaction.senderId == currentUserId
     val signedAmount = if (isOutgoing) -transaction.amountMinor else transaction.amountMinor
     val (statusText, badgeBg, badgeFg) = when (transaction.status) {
         TransactionStatus.COMPLETED -> Triple("Completed", semantic.successContainer, semantic.success)
         TransactionStatus.PENDING -> Triple("Pending", semantic.warningContainer, semantic.warning)
         TransactionStatus.FAILED -> Triple("Failed", semantic.dangerContainer, semantic.danger)
+    }
+    val titleText = when {
+        isDemoCredit -> "Initial Demo Credit"
+        transaction.type == TransactionType.GROUP_REQUEST_PAYMENT && isOutgoing ->
+            "Group request paid to $counterpartyName"
+        transaction.type == TransactionType.GROUP_REQUEST_PAYMENT ->
+            "Group payment from $counterpartyName"
+        isOutgoing -> "Sent to $counterpartyName"
+        else -> "Received from $counterpartyName"
     }
 
     Card(
@@ -205,6 +224,7 @@ fun TransactionRow(
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Row(
@@ -216,7 +236,7 @@ fun TransactionRow(
             Surface(
                 shape = CircleShape,
                 color = if (isOutgoing) semantic.dangerContainer else semantic.successContainer,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(38.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -227,14 +247,14 @@ fun TransactionRow(
                         },
                         contentDescription = null,
                         tint = if (isOutgoing) semantic.danger else semantic.success,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = if (isOutgoing) "Sent to $counterpartyName" else "Received from $counterpartyName",
+                    text = titleText,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

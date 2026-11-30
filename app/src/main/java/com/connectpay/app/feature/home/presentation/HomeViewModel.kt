@@ -33,6 +33,10 @@ class HomeViewModel(
     private val notificationRepository: NotificationRepository,
 ) : ViewModel() {
 
+    private val isInitializingWallet = MutableStateFlow(false)
+    private val walletInitError = MutableStateFlow<String?>(null)
+    private var initAttemptedUid: String? = null
+
     private val _uiState = MutableStateFlow<UiState<HomeDashboard>>(UiState.Loading)
     val uiState: StateFlow<UiState<HomeDashboard>> = _uiState.asStateFlow()
 
@@ -43,7 +47,30 @@ class HomeViewModel(
     }
 
     fun retry() {
+        initAttemptedUid = null
         loadDashboard()
+    }
+
+    fun retryWalletInitialization() {
+        val uid = authRepository.currentUserId ?: return
+        triggerWalletInit(uid)
+    }
+
+    private fun triggerWalletInit(uid: String) {
+        if (isInitializingWallet.value) return
+        viewModelScope.launch {
+            isInitializingWallet.value = true
+            walletInitError.value = null
+            walletRepository.ensureWallet().fold(
+                onSuccess = {
+                    isInitializingWallet.value = false
+                },
+                onFailure = { e ->
+                    isInitializingWallet.value = false
+                    walletInitError.value = friendlyWalletInitError(e)
+                },
+            )
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -62,8 +89,11 @@ class HomeViewModel(
                     if (session != SessionState.SignedIn || uid == null) {
                         flowOf(HomeDashboard())
                     } else {
-                        launch { walletRepository.ensureWallet() }
-                        combine(
+                        if (initAttemptedUid != uid) {
+                            initAttemptedUid = uid
+                            triggerWalletInit(uid)
+                        }
+                        val dataFlow = combine(
                             authRepository.observeCurrentUserProfile(),
                             walletRepository.observeWallet(uid),
                             chatRepository.observeConversations(uid),
@@ -79,10 +109,6 @@ class HomeViewModel(
                                     add(tx.receiverId)
                                 }
                             }
-                            // Mark incoming messages in active conversations as delivered while online.
-                            conversations.take(10).forEach { conv ->
-                                launch { chatRepository.markConversationDelivered(conv.id, uid) }
-                            }
                             val users = userRepository.getUsersByIds(neededIds)
                             HomeDashboard(
                                 currentUser = profile,
@@ -94,6 +120,17 @@ class HomeViewModel(
                                 isPreviewMode = false,
                             )
                         }
+
+                        combine(
+                            dataFlow,
+                            isInitializingWallet,
+                            walletInitError,
+                        ) { base, initializing, initErr ->
+                            base.copy(
+                                isInitializingWallet = base.wallet == null && initializing,
+                                walletInitError = if (base.wallet == null) initErr else null,
+                            )
+                        }
                     }
                 }
                 .catch { e ->
@@ -102,6 +139,15 @@ class HomeViewModel(
                 .collect { dashboard ->
                     _uiState.value = UiState.Success(dashboard)
                 }
+        }
+    }
+
+    private fun friendlyWalletInitError(e: Throwable): String {
+        val raw = e.message ?: e.localizedMessage ?: ""
+        return when {
+            raw.contains("NOT_FOUND", ignoreCase = true) || raw.contains("404", ignoreCase = true) ->
+                "Wallet initialization Cloud Function is not deployed yet on Firebase."
+            else -> e.localizedMessage ?: "Failed to initialize demo wallet."
         }
     }
 

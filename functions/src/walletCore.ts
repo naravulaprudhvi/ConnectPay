@@ -1,5 +1,7 @@
-export const CURRENCY_CODE = "DEMO";
-export const MAX_TRANSFER_MINOR = 10_000_000_00; // 10,000,000.00 DEMO
+export const CURRENCY_CODE = "INR";
+export const DEFAULT_DEMO_STARTING_BALANCE_MINOR = 500_000; // ₹5,000.00 in paise
+export const MAX_TRANSFER_MINOR = 10_000_000_00; // ₹10,000,000.00
+export const DEFAULT_NEW_ACCOUNT_CUTOFF_ISO = "2026-11-29T09:00:00.000Z";
 
 export interface TransferValidationInput {
   senderId: string;
@@ -14,6 +16,21 @@ export interface ValidatedTransferInput {
   amountMinor: number;
   idempotencyKey: string;
   idempotencyDocId: string;
+}
+
+/**
+ * Determines whether an account with missing Firestore wallet data is a genuinely new
+ * account eligible for the ₹5,000 welcome credit, versus an existing pre-reset account
+ * whose wallet record was lost when Firestore was recreated.
+ */
+export function isEligibleForWelcomeCredit(
+  authCreationMillis: number | null | undefined,
+  cutoffMillis: number
+): boolean {
+  if (typeof authCreationMillis !== "number" || !Number.isFinite(authCreationMillis)) {
+    return false;
+  }
+  return authCreationMillis >= cutoffMillis;
 }
 
 export function validateTransferInput(input: TransferValidationInput): ValidatedTransferInput {
@@ -66,9 +83,11 @@ export function computeTransferBalances(
   };
 }
 
-export function formatMinorCurrency(amountMinor: number, currencyCode = CURRENCY_CODE): string {
-  const major = Math.floor(Math.abs(amountMinor) / 100);
-  const cents = Math.abs(amountMinor) % 100;
-  const formattedMajor = major.toLocaleString("en-US");
-  return `${formattedMajor}.${cents.toString().padStart(2, "0")} ${currencyCode}`;
+export function formatMinorCurrency(amountMinor: number, _currencyCode = CURRENCY_CODE): string {
+  const abs = Math.abs(amountMinor);
+  const major = Math.floor(abs / 100);
+  const paise = abs % 100;
+  const formattedMajor = major.toLocaleString("en-IN");
+  const sign = amountMinor < 0 ? "-" : "";
+  return `${sign}₹${formattedMajor}.${paise.toString().padStart(2, "0")}`;
 }

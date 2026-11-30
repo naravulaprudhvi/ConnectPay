@@ -39,9 +39,30 @@ class SettingsViewModel(
         }
     }
 
+    fun setGroupNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setGroupNotificationsEnabled(enabled)
+            syncCurrentSettingsToFirestore()
+        }
+    }
+
     fun setPaymentNotificationsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferences.setPaymentNotificationsEnabled(enabled)
+            syncCurrentSettingsToFirestore()
+        }
+    }
+
+    fun setRequestNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setRequestNotificationsEnabled(enabled)
+            syncCurrentSettingsToFirestore()
+        }
+    }
+
+    fun setAccountNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setAccountNotificationsEnabled(enabled)
             syncCurrentSettingsToFirestore()
         }
     }
@@ -59,7 +80,10 @@ class SettingsViewModel(
         userRepository.syncNotificationPreferences(
             uid = uid,
             messageNotificationsEnabled = current.messageNotificationsEnabled,
+            groupNotificationsEnabled = current.groupNotificationsEnabled,
             paymentNotificationsEnabled = current.paymentNotificationsEnabled,
+            requestNotificationsEnabled = current.requestNotificationsEnabled,
+            accountNotificationsEnabled = current.accountNotificationsEnabled,
             showMessagePreviewInNotifications = current.showMessagePreviewInNotifications,
         )
     }

@@ -11,7 +11,11 @@ import com.connectpay.app.feature.home.data.FirestoreUserRepository
 import com.connectpay.app.feature.home.domain.UserRepository
 import com.connectpay.app.feature.notifications.data.FcmTokenManager
 import com.connectpay.app.feature.notifications.data.FirestoreNotificationRepository
+import com.connectpay.app.feature.notifications.data.NotificationBackendClient
+import com.connectpay.app.feature.notifications.data.OneSignalManager
 import com.connectpay.app.feature.notifications.domain.NotificationRepository
+import com.connectpay.app.feature.requests.data.FirestorePaymentRequestRepository
+import com.connectpay.app.feature.requests.domain.PaymentRequestRepository
 import com.connectpay.app.feature.transactions.data.FirestoreTransactionRepository
 import com.connectpay.app.feature.transactions.domain.TransactionRepository
 import com.connectpay.app.feature.wallet.data.FirestoreWalletRepository
@@ -24,21 +28,26 @@ class AppContainer(context: Context) {
     private val appContext = context.applicationContext
     val firebase = FirebaseProvider(appContext)
     val preferences = AppPreferences(appContext)
-    val fcmTokenManager = FcmTokenManager(firebase)
+    val fcmTokenManager = FcmTokenManager(appContext, firebase)
+    val oneSignalManager = OneSignalManager(preferences)
+    val notificationBackendClient = NotificationBackendClient(firebase)
 
     val walletRepository: WalletRepository = FirestoreWalletRepository(firebase)
     val authRepository: AuthRepository = FirebaseAuthRepository(
         firebase = firebase,
         onAuthenticated = { uid ->
             fcmTokenManager.syncCurrentToken(uid)
+            oneSignalManager.bindAuthenticatedUser(uid)
             walletRepository.ensureWallet()
         },
         onBeforeSignOut = { uid ->
             fcmTokenManager.removeCurrentToken(uid)
+            oneSignalManager.unbindUser()
         },
     )
     val userRepository: UserRepository = FirestoreUserRepository(firebase)
-    val chatRepository: ChatRepository = FirestoreChatRepository(firebase)
+    val chatRepository: ChatRepository = FirestoreChatRepository(firebase, notificationBackendClient)
     val transactionRepository: TransactionRepository = FirestoreTransactionRepository(firebase)
     val notificationRepository: NotificationRepository = FirestoreNotificationRepository(firebase)
+    val paymentRequestRepository: PaymentRequestRepository = FirestorePaymentRequestRepository(firebase)
 }

@@ -1,6 +1,7 @@
 # Gradle / Android
 *.iml
 .gradle/
+.kotlin/
 build/
 local.properties
 captures/
@@ -22,9 +23,12 @@ google-services.json
 *.keystore
 keystore.properties
 serviceAccount*.json
+*service-account*.json
 *-firebase-adminsdk-*.json
+*.pem
 .env
 .env.*
+!.env.example
 
 # Firebase tooling
 .firebase/
@@ -32,6 +36,8 @@ firebase-debug.log
 firestore-debug.log
 ui-debug.log
 
-# Functions
+# Functions & Render Notification Server
 functions/node_modules/
 functions/lib/
+render-notification-server/node_modules/
+render-notification-server/dist/

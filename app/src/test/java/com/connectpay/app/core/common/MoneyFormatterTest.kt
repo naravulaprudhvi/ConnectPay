@@ -7,10 +7,11 @@ import org.junit.Test
 class MoneyFormatterTest {
 
     @Test
-    fun `format formats positive minor units`() {
-        assertEquals("1,000.00 DEMO", MoneyFormatter.format(100_000L))
-        assertEquals("+25.50 DEMO", MoneyFormatter.format(2_550L, includeSign = true))
-        assertEquals("-0.05 DEMO", MoneyFormatter.format(-5L))
+    fun `format formats paise minor units in INR`() {
+        assertEquals("₹5,000.00", MoneyFormatter.format(500_000L))
+        assertEquals("+₹25.50", MoneyFormatter.format(2_550L, includeSign = true))
+        assertEquals("-₹0.05", MoneyFormatter.format(-5L))
+        assertEquals("₹1,25,000.00", MoneyFormatter.format(12_500_000L))
     }
 
     @Test
@@ -18,7 +19,7 @@ class MoneyFormatterTest {
         assertEquals(10_000L, MoneyFormatter.parseToMinorUnits("100"))
         assertEquals(1_250L, MoneyFormatter.parseToMinorUnits("12.5"))
         assertEquals(1_234L, MoneyFormatter.parseToMinorUnits("12.34"))
-        assertEquals(1_000_00L, MoneyFormatter.parseToMinorUnits("1,000.00"))
+        assertEquals(500_000L, MoneyFormatter.parseToMinorUnits("₹5,000.00"))
         assertNull(MoneyFormatter.parseToMinorUnits(""))
         assertNull(MoneyFormatter.parseToMinorUnits("0"))
         assertNull(MoneyFormatter.parseToMinorUnits("-5"))

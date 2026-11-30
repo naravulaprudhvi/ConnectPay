@@ -27,6 +27,8 @@ import kotlinx.coroutines.launch
 data class WalletUiData(
     val currentUserId: String = "",
     val wallet: Wallet? = null,
+    val isInitializingWallet: Boolean = false,
+    val walletInitError: String? = null,
     val recentTransactions: List<WalletTransaction> = emptyList(),
     val userDirectory: Map<String, UserProfile> = emptyMap(),
     val isPreviewMode: Boolean = false,
@@ -39,6 +41,10 @@ class WalletViewModel(
     private val transactionRepository: TransactionRepository,
 ) : ViewModel() {
 
+    private val isInitializingWallet = MutableStateFlow(false)
+    private val walletInitError = MutableStateFlow<String?>(null)
+    private var initAttemptedUid: String? = null
+
     private val _uiState = MutableStateFlow<UiState<WalletUiData>>(UiState.Loading)
     val uiState: StateFlow<UiState<WalletUiData>> = _uiState.asStateFlow()
 
@@ -48,18 +54,43 @@ class WalletViewModel(
         loadWallet()
     }
 
-    fun retry() = loadWallet()
+    fun retry() {
+        initAttemptedUid = null
+        loadWallet()
+    }
+
+    fun retryWalletInitialization() {
+        val uid = authRepository.currentUserId ?: return
+        triggerWalletInit(uid)
+    }
+
+    private fun triggerWalletInit(uid: String) {
+        if (isInitializingWallet.value) return
+        viewModelScope.launch {
+            isInitializingWallet.value = true
+            walletInitError.value = null
+            walletRepository.ensureWallet().fold(
+                onSuccess = {
+                    isInitializingWallet.value = false
+                },
+                onFailure = { e ->
+                    isInitializingWallet.value = false
+                    val raw = e.message ?: e.localizedMessage ?: ""
+                    walletInitError.value = if (raw.contains("NOT_FOUND", ignoreCase = true) || raw.contains("404", ignoreCase = true)) {
+                        "Wallet initialization Cloud Function is not deployed yet on Firebase."
+                    } else {
+                        e.localizedMessage ?: "Failed to initialize demo wallet."
+                    }
+                },
+            )
+        }
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun loadWallet() {
         observeJob?.cancel()
         if (!authRepository.isFirebaseConfigured) {
-            _uiState.value = UiState.Success(
-                WalletUiData(
-                    wallet = Wallet(userId = "preview", balanceMinor = 100_000L),
-                    isPreviewMode = true,
-                ),
-            )
+            _uiState.value = UiState.Success(WalletUiData(isPreviewMode = true))
             return
         }
 
@@ -71,8 +102,11 @@ class WalletViewModel(
                     if (session != SessionState.SignedIn || uid == null) {
                         flowOf(WalletUiData())
                     } else {
-                        launch { walletRepository.ensureWallet() }
-                        combine(
+                        if (initAttemptedUid != uid) {
+                            initAttemptedUid = uid
+                            triggerWalletInit(uid)
+                        }
+                        val dataFlow = combine(
                             walletRepository.observeWallet(uid),
                             transactionRepository.observeTransactions(uid),
                         ) { wallet, transactions ->
@@ -83,6 +117,16 @@ class WalletViewModel(
                                 wallet = wallet,
                                 recentTransactions = transactions.take(5),
                                 userDirectory = users,
+                            )
+                        }
+                        combine(
+                            dataFlow,
+                            isInitializingWallet,
+                            walletInitError,
+                        ) { base, initializing, initErr ->
+                            base.copy(
+                                isInitializingWallet = base.wallet == null && initializing,
+                                walletInitError = if (base.wallet == null) initErr else null,
                             )
                         }
                     }

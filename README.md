@@ -1,89 +1,108 @@
 # ConnectPay
 
-Android fintech demo application combining real-time chat, a **simulated** wallet, automatic 15-day message expiration, and push notifications (Kotlin, Jetpack Compose, Material 3, MVVM, Firebase).
+Android fintech demonstration application combining real-time private and group messaging, WhatsApp-style read receipts, a **simulated ₹5,000** digital wallet, peer-to-peer transfers, group QR payment requests (10-minute server expiry), CameraX + ML Kit QR scanning, automatic 15-day message expiration, and Android heads-up push notifications.
 
-> Educational project. No real money, bank accounts, or payment providers are involved. All balances use simulated `DEMO` currency units.
+> Educational portfolio project. All balances use simulated `₹` (`INR` demo) funds. No real banking, UPI, or payment providers are connected.
 
-## Implemented Features
+---
 
-| Area | Details |
+## Key Capabilities
+
+| Module | Implementation |
 |---|---|
-| **Foundation & UI** | Material 3 theme (Light, Dark, System), blue/purple fintech palette, `MoneyFormatter` (`Long` minor units), DataStore preferences, reusable cards/avatars/ledger rows. |
-| **Authentication** | Firebase Auth registration & login, `users/{uid}` profile creation, reactive `AuthStateListener`, field validation, friendly error messages, sign-out with FCM token cleanup. |
-| **Home & Contacts** | Live wallet card, unread notification badge, recent conversations, recent transactions, registered user directory with real-time username/email search, quick Chat & Pay actions. |
-| **Real-time Chat** | 1:1 conversations (`min(a,b)_max(a,b)`), live Firestore listeners, server timestamps, `sent` / `delivered` / `read` status ticks, image upload to Firebase Storage (`chatMedia/`), client-side expiry filtering. |
-| **15-Day Message Auto-Deletion** | `onMessageCreated` Cloud Function stamps server-authoritative `expiresAt = sentAt + 15 days`. `cleanupExpiredMessages` scheduled function deletes expired message docs & `chatMedia` files while preserving wallets & transactions permanently. |
-| **Simulated Wallet & Transfers** | `createWalletOnSignup` & `ensureWallet` initialize `wallets/{uid}` with `DEMO_STARTING_BALANCE_MINOR` (default `100000` = `1,000.00 DEMO`). `transferMoney` runs an atomic Firestore transaction with balance validation, idempotency keys (`idempotencyKeys/`), and immutable `transactions/` records. |
-| **Push & In-App Notifications** | FCM data-only pushes (`ConnectPayMessagingService`), Android 13+ `POST_NOTIFICATIONS` permission flow, SHA-256 token registration (`users/{uid}/fcmTokens`), foreground/background/terminated handling, duplicate suppression, privacy-safe previews (hidden by default), and `NotificationsScreen`. |
-| **Profile & Settings** | Editable username, profile photo upload (`profilePhotos/{uid}/avatar.jpg`), UID copy, Light/Dark/System theme selector, message/payment notification toggles, and preview privacy toggle. |
-| **Security Rules** | `firebase/firestore.rules` & `firebase/storage.rules` lock down private conversations, disallow client writes to `wallets`, `transactions`, `idempotencyKeys`, and enforce participant/owner checks. |
+| **Fintech UI/UX** | Material 3 Navy Blue (`#0F294A`) design system with light/dark theme support, tabular currency formatting (`Long` paise), structured ledger cards, and accessible contrast. |
+| **Authentication** | Firebase Auth Email/Password login & registration, `users/{uid}` profile creation/backfill, reactive `AuthStateListener`, field validation, and FCM token cleanup on sign-out. |
+| **Notification System** | 5 versioned high-importance Android notification channels (`*_v2` with sound, vibration, and heads-up capability), synchronous background/terminated FCM handling (`ConnectPayMessagingService`), persistent duplicate suppression (`ActiveChatTracker`), privacy-safe previews (off by default), deep-link click routing, and an in-app **Notification Diagnostics** dialog. |
+| **Initial ₹5,000 Demo Credit** | `createWalletOnSignup` & idempotent `ensureWallet` Cloud Functions credit `₹5,000.00` (`500,000` paise) exactly once per account and record an immutable `DEMO_CREDIT` transaction (`transactions/demo_credit_{uid}`). |
+| **Private & Group Chat** | Canonical 1:1 chats (`min(a,b)_max(a,b)`), multi-member group chats (`grp_*`), image sharing (`chatMedia/`), single grey tick (`sent`) vs. double coloured ticks (`read` + `readAt`) for 1:1 chats, and separate `readBy` receipts for group chats. Messages are never marked read from notification delivery. |
+| **15-Day Message Auto-Deletion** | `onMessageCreated` Cloud Function stamps server-authoritative `expiresAt = sentAt + 15 days`. `cleanupExpiredMessages` deletes expired message documents and `chatMedia/` files hourly while permanently preserving `wallets` and `transactions`. |
+| **Group Payment Requests (QR)** | Create requests inside group chats in **Equal Split** (exact paise distribution) or **Flexible Contribution** mode. Generates opaque `connectpay://pay?requestId=<id>` QR codes with ZXing, live 10-minute server-authoritative countdown, real-time participant status (`Pending`, `Paid`, `Expired`), and creator/participant notifications. |
+| **Scan & Pay (CameraX + ML Kit)** | Runtime `CAMERA` permission handling, CameraX preview + ML Kit QR barcode analysis, server validation via `getPaymentRequestDetails`, explicit payment confirmation screen, atomic `payGroupPaymentRequest` execution with idempotency keys, and manual retry on invalid/expired QRs. |
+| **Security & Data Integrity** | Hardened `firebase/firestore.rules` & `firebase/storage.rules`: clients cannot write `wallets`, `transactions`, `idempotencyKeys`, or `paymentRequests`; conversations & requests are restricted to authorized members. |
+
+---
+
+## Required Android Permissions
+
+Declared in `app/src/main/AndroidManifest.xml`:
+- `android.permission.INTERNET`: Firebase Auth, Firestore, Storage, Functions, and FCM connectivity.
+- `android.permission.POST_NOTIFICATIONS`: Requested at runtime on Android 13+ (API 33+) for heads-up alerts.
+- `android.permission.CAMERA`: Requested at runtime when opening **Scan & Pay** (`QrScannerScreen`).
+- `android.permission.VIBRATE`: Vibration feedback on high-importance notification channels.
+
+---
 
 ## Architecture
 
-- **MVVM + Unidirectional State**: `Compose Screen` -> `ViewModel (StateFlow)` -> `Repository (interface)` -> `Firebase / DataStore`.
-- **Packages**: `core/{common,firebase,preferences}`, `navigation/`, `ui/{theme,components}`, `feature/<name>/{data,domain,presentation}`.
-- **Dependency Injection**: Manual DI via `AppContainer`.
-- **Cloud Functions** (`functions/src/`):
+- **Pattern**: MVVM + Unidirectional State (`Screen (Compose)` -> `ViewModel (StateFlow)` -> `Repository (Interface)` -> `Firebase / DataStore`).
+- **DI**: Manual dependency graph in `AppContainer.kt`.
+- **Android Packages**: `core/{common,firebase,preferences}`, `navigation/`, `ui/{theme,components}`, `feature/{authentication,home,chat,wallet,transactions,requests,scanner,notifications,profile,settings}`.
+- **Cloud Functions (`functions/src/`)**:
   - `retention.ts`: `onMessageCreated`, `cleanupExpiredMessages`
   - `wallet.ts`: `createWalletOnSignup`, `ensureWallet`, `transferMoney`
-  - `notifications.ts`: push + in-app notification writers & invalid token pruning
+  - `paymentRequests.ts`: `createGroupPaymentRequest`, `getPaymentRequestDetails`, `payGroupPaymentRequest`, `expirePaymentRequests`
+  - `notifications.ts`: Multi-category FCM + in-app notification writers and stale token pruning
 
-## Setup & Deployment
+---
 
-### 1. Prerequisites
-- Android Studio with JDK 17+ and Android SDK Platform 34
-- Node.js 20+ and Firebase CLI (`npm i -g firebase-tools`)
+## Firebase Setup & Deployment
 
-### 2. Firebase Project Configuration
-1. Open the Firebase Console for your project (`connectpay-78ce0` or your own project).
-2. Enable **Authentication** -> **Email/Password**.
-3. Enable **Cloud Firestore** and **Cloud Storage** (click **Get Started** in Storage).
-4. Upgrade the project to the **Blaze** plan (required for Cloud Functions & scheduled cleanup).
-5. Place `app/google-services.json` (git-ignored) and `.firebaserc` (copy `.firebaserc.example`).
+1. **Firebase Console Configuration**:
+   - Enable **Authentication** -> **Email/Password**.
+   - Enable **Cloud Firestore**.
+   - Enable **Cloud Storage** (open Storage in Console -> click **Get Started**).
+   - Enable **Cloud Messaging** (FCM).
+   - Upgrade the Firebase project to the **Blaze** plan (required for Cloud Functions & Cloud Scheduler).
+2. **Local Config Files**:
+   - Place `app/google-services.json` (git-ignored) matching `com.connectpay.app`.
+   - Copy `.firebaserc.example` to `.firebaserc` with your project ID (`connectpay-78ce0`).
+3. **Deploy Security Rules, Indexes, and Cloud Functions**:
+   ```bash
+   firebase deploy --only firestore:rules,firestore:indexes,storage
+   cd functions
+   npm install
+   npm test
+   cd ..
+   firebase deploy --only functions
+   ```
 
-### 3. Deploy Rules, Indexes & Cloud Functions
+---
+
+## Build, Test & Release Artifacts
+
+### Unit Tests
 ```bash
-# Deploy Firestore rules, indexes, and Storage rules
-firebase deploy --only firestore:rules,firestore:indexes,storage
+# Cloud Functions unit tests (TypeScript + node:test)
+cd functions && npm test
 
-# Install, test, and deploy Cloud Functions
-cd functions
-npm install
-npm test
-cd ..
-firebase deploy --only functions
+# Android JVM unit tests
+./gradlew testDebugUnitTest
 ```
 
-### 4. Build, Test & Release Signing
-
-#### Debug build & unit tests
-```bash
-./gradlew testDebugUnitTest assembleDebug
-```
-
-#### Release APK & AAB signing
-Create a keystore outside the repository and reference it in a git-ignored `keystore.properties` at the project root:
+### Debug & Release APK / AAB
+Create a release keystore outside the repo and reference it in git-ignored `keystore.properties`:
 ```properties
 storeFile=C:/path/to/connectpay-release.jks
-storePassword=YOUR_STORE_PASSWORD
+storePassword=YOUR_PASSWORD
 keyAlias=connectpay
-keyPassword=YOUR_KEY_PASSWORD
+keyPassword=YOUR_PASSWORD
 ```
-Then build the signed release artifacts:
+Build commands:
 ```bash
+./gradlew clean assembleDebug
 ./gradlew assembleRelease bundleRelease
 ```
-Outputs:
+Generated outputs:
 - Debug APK: `app/build/outputs/apk/debug/app-debug.apk`
 - Signed Release APK: `app/build/outputs/apk/release/app-release.apk`
 - Signed Release AAB: `app/build/outputs/bundle/release/app-release.aab`
 
-## Two-Device Verification Checklist
+---
 
-1. Install the app on **Phone 1** and **Phone 2** and allow notification permissions.
-2. Register **User A** on Phone 1 and **User B** on Phone 2 (both start with `1,000.00 DEMO`).
-3. User A finds User B in **Contacts** and sends a chat message; User B receives it in real time and gets a privacy-safe notification.
-4. User A opens **Send Money** (from Wallet, Contacts, or Chat) and transfers `25.00 DEMO` to User B.
-5. Verify both users receive payment notifications, balances update (`975.00 DEMO` and `1,025.00 DEMO`), and permanent records appear in **Transaction History**.
-6. Attempt a transfer exceeding User A's balance to verify insufficient-balance protection and failure notification.
-7. Verify messages carry an `expiresAt` timestamp 15 days after creation while transactions remain permanent.
+## Manual Verification Guide (Two Accounts / Devices)
+
+1. **Demo Credit & Ledger**: Register User A on Device 1 and User B on Device 2 -> confirm both receive `₹5,000.00` once with a `DEMO_CREDIT` ledger entry, and logging out/in or reinstalling does not double-credit.
+2. **Notifications**: Use the **Notification Diagnostics** icon (`Notifications` screen) to confirm all 5 channels are `High (Heads-up enabled)` and test heads-up pop-up delivery in foreground, background, and terminated states.
+3. **Private Chat & Read Receipts**: Send a message from User A -> verify single grey tick on Device 1; wait without opening chat on Device 2 (remains single tick even after notification); open chat on Device 2 -> verify double coloured ticks on Device 1.
+4. **Group Chat & QR Payment Request**: Create a group in **Contacts**, tap the QR icon in Group Chat, create both **Equal Split** and **Flexible Contribution** requests, verify the 10-minute countdown timer, scan the QR from Device 2 via **Scan & Pay**, confirm payment, and verify real-time participant status (`Paid`) + creator notification.
+5. **Expiry & Retention**: Verify requests reject payments after 10 minutes (`Expired`), and verify chat messages carry a 15-day `expiresAt` while `transactions/` remain permanent.

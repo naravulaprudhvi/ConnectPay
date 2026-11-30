@@ -9,37 +9,47 @@ import com.connectpay.app.core.common.UiState
 import com.connectpay.app.feature.authentication.domain.AuthRepository
 import com.connectpay.app.feature.authentication.domain.model.UserProfile
 import com.connectpay.app.feature.chat.domain.ChatRepository
+import com.connectpay.app.feature.chat.domain.model.Conversation
+import com.connectpay.app.feature.chat.domain.model.ConversationType
 import com.connectpay.app.feature.chat.domain.model.Message
 import com.connectpay.app.feature.chat.domain.model.MessageStatus
 import com.connectpay.app.feature.home.domain.UserRepository
+import com.connectpay.app.feature.requests.domain.PaymentRequestRepository
+import com.connectpay.app.feature.requests.domain.model.GroupPaymentRequest
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 data class ChatUiData(
     val conversationId: String,
+    val conversation: Conversation? = null,
     val currentUserId: String,
-    val otherUser: UserProfile?,
-    val otherUserId: String?,
+    val otherUser: UserProfile? = null,
+    val otherUserId: String? = null,
+    val memberDirectory: Map<String, UserProfile> = emptyMap(),
     val messages: List<Message> = emptyList(),
+    val groupRequests: List<GroupPaymentRequest> = emptyList(),
     val isSending: Boolean = false,
     val sendError: String? = null,
-)
+) {
+    val isGroup: Boolean get() = conversation?.type == ConversationType.GROUP
+}
 
 class ChatViewModel(
     private val conversationId: String,
     private val authRepository: AuthRepository,
     private val userRepository: UserRepository,
     private val chatRepository: ChatRepository,
+    private val paymentRequestRepository: PaymentRequestRepository,
 ) : ViewModel() {
 
     private val isSending = MutableStateFlow(false)
     private val sendError = MutableStateFlow<String?>(null)
+    private val markedReadMessageIds = mutableSetOf<String>()
 
     private val _uiState = MutableStateFlow<UiState<ChatUiData>>(UiState.Loading)
     val uiState: StateFlow<UiState<ChatUiData>> = _uiState.asStateFlow()
@@ -58,8 +68,9 @@ class ChatViewModel(
 
     fun sendMessage(content: String, imageUri: Uri? = null, onSent: () -> Unit = {}) {
         val currentState = (_uiState.value as? UiState.Success)?.data ?: return
-        val receiverId = currentState.otherUserId
-        if (receiverId.isNullOrBlank()) {
+        val isGroup = currentState.isGroup
+        val receiverId = if (isGroup) "" else currentState.otherUserId.orEmpty()
+        if (!isGroup && receiverId.isBlank()) {
             sendError.value = "Recipient could not be resolved."
             return
         }
@@ -74,6 +85,7 @@ class ChatViewModel(
                 receiverId = receiverId,
                 content = clean,
                 imageUri = imageUri,
+                isGroup = isGroup,
             ).fold(
                 onSuccess = {
                     isSending.value = false
@@ -103,38 +115,63 @@ class ChatViewModel(
             return
         }
 
-        val otherUid = resolveOtherUserId(conversationId, currentUid)
+        val fallbackOtherUid = resolveOtherUserId(conversationId, currentUid)
         _uiState.value = UiState.Loading
         observeJob = viewModelScope.launch {
-            val otherUserFlow = if (otherUid != null) {
-                userRepository.observeUser(otherUid)
-            } else {
-                flowOf(null)
-            }
-
             combine(
+                chatRepository.observeConversation(conversationId),
                 chatRepository.observeMessages(conversationId),
-                otherUserFlow,
+                paymentRequestRepository.observeRequestsForConversation(conversationId),
                 isSending,
                 sendError,
-            ) { messages, otherUser, sending, error ->
-                val resolvedOtherId = otherUid
-                    ?: messages.firstOrNull { it.senderId != currentUid }?.senderId
-                    ?: messages.firstOrNull { it.receiverId != currentUid }?.receiverId
-
-                val hasUnreadIncoming = messages.any {
-                    it.receiverId == currentUid && it.status != MessageStatus.READ
+            ) { conv, messages, requests, sending, error ->
+                val isGroup = conv?.type == ConversationType.GROUP
+                val resolvedOtherId = if (isGroup) {
+                    null
+                } else {
+                    conv?.participantIds?.firstOrNull { it != currentUid }
+                        ?: fallbackOtherUid
+                        ?: messages.firstOrNull { it.senderId != currentUid }?.senderId
+                        ?: messages.firstOrNull { it.receiverId != currentUid }?.receiverId
                 }
-                if (hasUnreadIncoming) {
-                    launch { chatRepository.markConversationRead(conversationId, currentUid) }
+
+                val memberIds = buildSet {
+                    conv?.participantIds?.forEach(::add)
+                    resolvedOtherId?.let(::add)
+                    messages.forEach { add(it.senderId) }
+                }
+                val users = userRepository.getUsersByIds(memberIds)
+
+                // Batch-mark incoming unread messages ONLY while this conversation screen is open.
+                val toMarkRead = messages
+                    .filter { msg ->
+                        if (msg.senderId == currentUid) return@filter false
+                        if (msg.id in markedReadMessageIds) return@filter false
+                        if (isGroup) currentUid !in msg.readBy else msg.status != MessageStatus.READ
+                    }
+                    .map { it.id }
+
+                if (toMarkRead.isNotEmpty()) {
+                    markedReadMessageIds.addAll(toMarkRead)
+                    launch {
+                        chatRepository.markMessagesAsRead(
+                            conversationId = conversationId,
+                            messageIds = toMarkRead,
+                            currentUserId = currentUid,
+                            isGroup = isGroup,
+                        )
+                    }
                 }
 
                 ChatUiData(
                     conversationId = conversationId,
+                    conversation = conv,
                     currentUserId = currentUid,
-                    otherUser = otherUser,
+                    otherUser = resolvedOtherId?.let { users[it] },
                     otherUserId = resolvedOtherId,
+                    memberDirectory = users,
                     messages = filterNonExpired(messages),
+                    groupRequests = requests,
                     isSending = sending,
                     sendError = error,
                 )
@@ -156,6 +193,7 @@ class ChatViewModel(
             }
 
         internal fun resolveOtherUserId(conversationId: String, currentUid: String): String? {
+            if (conversationId.startsWith("grp_")) return null
             val parts = conversationId.split("_")
             if (parts.size != 2) return null
             return when (currentUid) {
@@ -170,6 +208,7 @@ class ChatViewModel(
             authRepository: AuthRepository,
             userRepository: UserRepository,
             chatRepository: ChatRepository,
+            paymentRequestRepository: PaymentRequestRepository,
         ) = viewModelFactory {
             initializer {
                 ChatViewModel(
@@ -177,6 +216,7 @@ class ChatViewModel(
                     authRepository = authRepository,
                     userRepository = userRepository,
                     chatRepository = chatRepository,
+                    paymentRequestRepository = paymentRequestRepository,
                 )
             }
         }

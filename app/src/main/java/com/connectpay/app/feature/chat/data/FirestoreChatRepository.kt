@@ -7,9 +7,13 @@ import com.connectpay.app.core.firebase.FirestorePaths
 import com.connectpay.app.core.firebase.StoragePaths
 import com.connectpay.app.feature.chat.domain.ChatRepository
 import com.connectpay.app.feature.chat.domain.model.Conversation
+import com.connectpay.app.feature.chat.domain.model.ConversationType
 import com.connectpay.app.feature.chat.domain.model.Message
 import com.connectpay.app.feature.chat.domain.model.MessageStatus
+import com.connectpay.app.feature.notifications.data.NotificationBackendClient
 import com.connectpay.app.navigation.Routes
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.channels.awaitClose
@@ -20,7 +24,10 @@ import kotlinx.coroutines.tasks.await
 import java.util.Locale
 import java.util.UUID
 
-class FirestoreChatRepository(private val firebase: FirebaseProvider) : ChatRepository {
+class FirestoreChatRepository(
+    private val firebase: FirebaseProvider,
+    private val notificationBackendClient: NotificationBackendClient? = null,
+) : ChatRepository {
 
     override fun observeConversations(userId: String): Flow<List<Conversation>> {
         if (!firebase.isConfigured) return flowOf(emptyList())
@@ -33,20 +40,27 @@ class FirestoreChatRepository(private val firebase: FirebaseProvider) : ChatRepo
                         close(error)
                         return@addSnapshotListener
                     }
-                    val list = snapshot?.documents.orEmpty().mapNotNull { doc ->
-                        @Suppress("UNCHECKED_CAST")
-                        val participants = (doc.get("participantIds") as? List<*>)
-                            ?.mapNotNull { it as? String }
-                            ?: return@mapNotNull null
-                        Conversation(
-                            id = doc.id,
-                            participantIds = participants,
-                            lastMessagePreview = doc.getString("lastMessagePreview"),
-                            updatedAtMillis = doc.getTimestamp("updatedAt")?.toDate()?.time
-                                ?: doc.getTimestamp("createdAt")?.toDate()?.time,
-                        )
-                    }.sortedByDescending { it.updatedAtMillis ?: 0L }
+                    val list = snapshot?.documents.orEmpty()
+                        .mapNotNull { it.toConversation() }
+                        .sortedByDescending { it.updatedAtMillis ?: 0L }
                     trySend(list)
+                }
+            awaitClose { reg.remove() }
+        }
+    }
+
+    override fun observeConversation(conversationId: String): Flow<Conversation?> {
+        if (!firebase.isConfigured) return flowOf(null)
+        return callbackFlow {
+            val reg = firebase.firestore
+                .collection(FirestorePaths.CONVERSATIONS)
+                .document(conversationId)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        close(error)
+                        return@addSnapshotListener
+                    }
+                    trySend(snapshot?.toConversation())
                 }
             awaitClose { reg.remove() }
         }
@@ -68,18 +82,28 @@ class FirestoreChatRepository(private val firebase: FirebaseProvider) : ChatRepo
                     val now = System.currentTimeMillis()
                     val list = snapshot?.documents.orEmpty().mapNotNull { doc ->
                         val senderId = doc.getString("senderId") ?: return@mapNotNull null
-                        val receiverId = doc.getString("receiverId") ?: return@mapNotNull null
-                        val content = doc.getString("content") ?: return@mapNotNull null
+                        val receiverId = doc.getString("receiverId") ?: ""
+                        val content = doc.getString("text")
+                            ?: doc.getString("content")
+                            ?: return@mapNotNull null
                         val sentAt = doc.getTimestamp("sentAt")?.toDate()?.time
+                        val readAt = doc.getTimestamp("readAt")?.toDate()?.time
                         val expiresAt = doc.getTimestamp("expiresAt")?.toDate()?.time
                             ?: sentAt?.plus(FIFTEEN_DAYS_MILLIS)
-                        // Hide expired messages on the client even before the scheduled cleanup runs.
                         if (expiresAt != null && expiresAt <= now) {
                             return@mapNotNull null
                         }
                         val rawStatus = doc.getString("status")?.uppercase(Locale.US) ?: "SENT"
                         val status = runCatching { MessageStatus.valueOf(rawStatus) }
                             .getOrDefault(MessageStatus.SENT)
+
+                        @Suppress("UNCHECKED_CAST")
+                        val rawReadBy = doc.get("readBy") as? Map<String, Any?>
+                        val readBy = rawReadBy.orEmpty().mapNotNull { (uid, value) ->
+                            val ts = (value as? Timestamp)?.toDate()?.time ?: return@mapNotNull null
+                            uid to ts
+                        }.toMap()
+
                         Message(
                             id = doc.id,
                             conversationId = conversationId,
@@ -87,6 +111,8 @@ class FirestoreChatRepository(private val firebase: FirebaseProvider) : ChatRepo
                             receiverId = receiverId,
                             content = content,
                             sentAtMillis = sentAt,
+                            readAtMillis = readAt,
+                            readBy = readBy,
                             expiresAtMillis = expiresAt,
                             status = status,
                             imageUrl = doc.getString("imageUrl"),
@@ -111,6 +137,7 @@ class FirestoreChatRepository(private val firebase: FirebaseProvider) : ChatRepo
             val participants = listOf(currentUserId, otherUserId).sorted()
             docRef.set(
                 mapOf(
+                    "type" to "direct",
                     "participantIds" to participants,
                     "lastMessagePreview" to null,
                     "updatedAt" to FieldValue.serverTimestamp(),
@@ -121,11 +148,41 @@ class FirestoreChatRepository(private val firebase: FirebaseProvider) : ChatRepo
         cid
     }
 
+    override suspend fun createGroupConversation(
+        title: String,
+        creatorId: String,
+        memberIds: List<String>,
+    ): Result<String> = suspendRunCatching {
+        check(firebase.isConfigured) { "Firebase is not configured." }
+        val cleanTitle = title.trim()
+        require(cleanTitle.length in 2..40) { "Group name must be 2-40 characters." }
+        val participants = (listOf(creatorId) + memberIds).distinct()
+        require(participants.size >= 2) { "Select at least one other member." }
+
+        val docRef = firebase.firestore
+            .collection(FirestorePaths.CONVERSATIONS)
+            .document("grp_${UUID.randomUUID().toString().replace("-", "").take(16)}")
+        docRef.set(
+            mapOf(
+                "type" to "group",
+                "title" to cleanTitle,
+                "createdBy" to creatorId,
+                "adminIds" to listOf(creatorId),
+                "participantIds" to participants,
+                "lastMessagePreview" to "Group created",
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp(),
+            ),
+        ).await()
+        docRef.id
+    }
+
     override suspend fun sendMessage(
         conversationId: String,
         receiverId: String,
         content: String,
         imageUri: Uri?,
+        isGroup: Boolean,
     ): Result<Unit> = suspendRunCatching {
         check(firebase.isConfigured) { "Firebase is not configured." }
         val senderId = checkNotNull(firebase.auth.currentUser?.uid) { "User is not signed in." }
@@ -133,17 +190,20 @@ class FirestoreChatRepository(private val firebase: FirebaseProvider) : ChatRepo
         require(cleanText.isNotEmpty() || imageUri != null) { "Message cannot be empty." }
 
         val convRef = firebase.firestore.collection(FirestorePaths.CONVERSATIONS).document(conversationId)
-        val convSnap = convRef.get().await()
-        if (!convSnap.exists()) {
-            val participants = listOf(senderId, receiverId).sorted()
-            convRef.set(
-                mapOf(
-                    "participantIds" to participants,
-                    "lastMessagePreview" to null,
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                ),
-            ).await()
+        if (!isGroup) {
+            val convSnap = convRef.get().await()
+            if (!convSnap.exists()) {
+                val participants = listOf(senderId, receiverId).sorted()
+                convRef.set(
+                    mapOf(
+                        "type" to "direct",
+                        "participantIds" to participants,
+                        "lastMessagePreview" to null,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
         }
 
         val uploadedImageUrl = if (imageUri != null) {
@@ -156,16 +216,20 @@ class FirestoreChatRepository(private val firebase: FirebaseProvider) : ChatRepo
         }
 
         val finalContent = if (cleanText.isNotEmpty()) cleanText else "Sent a photo"
+        val msgRef = convRef.collection(FirestorePaths.MESSAGES).document()
         val messageData = hashMapOf<String, Any?>(
+            "messageId" to msgRef.id,
+            "conversationId" to conversationId,
             "senderId" to senderId,
-            "receiverId" to receiverId,
+            "receiverId" to if (isGroup) "" else receiverId,
+            "text" to finalContent.take(2000),
             "content" to finalContent.take(2000),
             "sentAt" to FieldValue.serverTimestamp(),
+            "readAt" to null,
             "status" to "sent",
             "imageUrl" to uploadedImageUrl,
         )
 
-        val msgRef = convRef.collection(FirestorePaths.MESSAGES).document()
         val batch = firebase.firestore.batch()
         batch.set(msgRef, messageData)
         batch.update(
@@ -176,42 +240,63 @@ class FirestoreChatRepository(private val firebase: FirebaseProvider) : ChatRepo
             ),
         )
         batch.commit().await()
+        notificationBackendClient?.notifyChatMessageAsync(conversationId, msgRef.id)
         Unit
     }
 
-    override suspend fun markConversationDelivered(conversationId: String, currentUserId: String): Result<Unit> =
-        updateIncomingStatus(conversationId, currentUserId, targetStatus = "delivered", fromStatuses = setOf("sent"))
-
-    override suspend fun markConversationRead(conversationId: String, currentUserId: String): Result<Unit> =
-        updateIncomingStatus(conversationId, currentUserId, targetStatus = "read", fromStatuses = setOf("sent", "delivered"))
-
-    private suspend fun updateIncomingStatus(
+    override suspend fun markMessagesAsRead(
         conversationId: String,
+        messageIds: List<String>,
         currentUserId: String,
-        targetStatus: String,
-        fromStatuses: Set<String>,
+        isGroup: Boolean,
     ): Result<Unit> = suspendRunCatching {
-        if (!firebase.isConfigured) return@suspendRunCatching Unit
-        val snap = firebase.firestore
+        if (!firebase.isConfigured || messageIds.isEmpty()) return@suspendRunCatching Unit
+        val messagesRef = firebase.firestore
             .collection(FirestorePaths.CONVERSATIONS)
             .document(conversationId)
             .collection(FirestorePaths.MESSAGES)
-            .whereEqualTo("receiverId", currentUserId)
-            .get()
-            .await()
 
-        val toUpdate = snap.documents.filter { doc ->
-            val currentStatus = doc.getString("status")?.lowercase(Locale.US) ?: "sent"
-            currentStatus in fromStatuses
-        }
-        if (toUpdate.isEmpty()) return@suspendRunCatching Unit
-
-        toUpdate.chunked(400).forEach { chunk ->
+        messageIds.distinct().chunked(400).forEach { chunk ->
             val batch = firebase.firestore.batch()
-            chunk.forEach { doc -> batch.update(doc.reference, "status", targetStatus) }
+            chunk.forEach { mid ->
+                val ref = messagesRef.document(mid)
+                if (isGroup) {
+                    batch.update(ref, "readBy.$currentUserId", FieldValue.serverTimestamp())
+                } else {
+                    batch.update(
+                        ref,
+                        mapOf(
+                            "status" to "read",
+                            "readAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+            }
             batch.commit().await()
         }
         Unit
+    }
+
+    private fun DocumentSnapshot.toConversation(): Conversation? {
+        if (!exists()) return null
+        @Suppress("UNCHECKED_CAST")
+        val participants = (get("participantIds") as? List<*>)
+            ?.mapNotNull { it as? String }
+            ?: return null
+        val type = if (getString("type") == "group") ConversationType.GROUP else ConversationType.DIRECT
+        @Suppress("UNCHECKED_CAST")
+        val admins = (get("adminIds") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+        return Conversation(
+            id = id,
+            participantIds = participants,
+            type = type,
+            title = getString("title"),
+            createdBy = getString("createdBy"),
+            adminIds = admins,
+            lastMessagePreview = getString("lastMessagePreview"),
+            updatedAtMillis = getTimestamp("updatedAt")?.toDate()?.time
+                ?: getTimestamp("createdAt")?.toDate()?.time,
+        )
     }
 
     private companion object {

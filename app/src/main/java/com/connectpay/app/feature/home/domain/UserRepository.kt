@@ -13,7 +13,10 @@ interface UserRepository {
     suspend fun syncNotificationPreferences(
         uid: String,
         messageNotificationsEnabled: Boolean,
+        groupNotificationsEnabled: Boolean,
         paymentNotificationsEnabled: Boolean,
+        requestNotificationsEnabled: Boolean,
+        accountNotificationsEnabled: Boolean,
         showMessagePreviewInNotifications: Boolean,
     ): Result<Unit>
 }

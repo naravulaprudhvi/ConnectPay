@@ -90,7 +90,11 @@ fun TransactionHistoryScreen(
             }
 
             selectedTx?.let { tx ->
-                val senderName = data.userDirectory[tx.senderId]?.username ?: tx.senderId
+                val senderName = if (tx.senderId == "SYSTEM_DEMO") {
+                    "ConnectPay Demo Reserve"
+                } else {
+                    data.userDirectory[tx.senderId]?.username ?: tx.senderId
+                }
                 val receiverName = data.userDirectory[tx.receiverId]?.username ?: tx.receiverId
                 AlertDialog(
                     onDismissRequest = { selectedTx = null },
@@ -98,9 +102,13 @@ fun TransactionHistoryScreen(
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Amount: ${MoneyFormatter.format(tx.amountMinor)}", style = MaterialTheme.typography.titleMedium)
+                            Text("Type: ${tx.type.name}")
                             Text("Status: ${tx.status.name}")
                             Text("From: $senderName")
                             Text("To: $receiverName")
+                            if (!tx.description.isNullOrBlank()) {
+                                Text("Note: ${tx.description}")
+                            }
                             Text("Time: ${DateTimeFormatter.formatFull(tx.createdAtMillis)}")
                             Text(
                                 text = "Transaction ID: ${tx.id}",

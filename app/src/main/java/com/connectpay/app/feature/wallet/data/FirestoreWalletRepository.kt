@@ -29,8 +29,18 @@ class FirestoreWalletRepository(private val firebase: FirebaseProvider) : Wallet
                         trySend(null)
                     } else {
                         val balance = snapshot.getLong("balanceMinor") ?: 0L
-                        val currency = snapshot.getString("currencyCode") ?: "DEMO"
-                        trySend(Wallet(userId = userId, balanceMinor = balance, currencyCode = currency))
+                        val currency = snapshot.getString("currencyCode") ?: "INR"
+                        val credited = snapshot.getBoolean("initialDemoCredited") ?: false
+                        val recovery = snapshot.getBoolean("recoveryNeeded") ?: false
+                        trySend(
+                            Wallet(
+                                userId = userId,
+                                balanceMinor = balance,
+                                currencyCode = currency,
+                                initialDemoCredited = credited,
+                                recoveryNeeded = recovery,
+                            ),
+                        )
                     }
                 }
             awaitClose { reg.remove() }

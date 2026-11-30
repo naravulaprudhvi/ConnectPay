@@ -4,6 +4,7 @@ import com.connectpay.app.core.firebase.FirebaseProvider
 import com.connectpay.app.core.firebase.FirestorePaths
 import com.connectpay.app.feature.transactions.domain.TransactionRepository
 import com.connectpay.app.feature.transactions.domain.model.TransactionStatus
+import com.connectpay.app.feature.transactions.domain.model.TransactionType
 import com.connectpay.app.feature.transactions.domain.model.WalletTransaction
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -29,8 +30,15 @@ class FirestoreTransactionRepository(private val firebase: FirebaseProvider) : T
                         val receiverId = doc.getString("receiverId") ?: return@mapNotNull null
                         val amountMinor = doc.getLong("amountMinor") ?: return@mapNotNull null
                         val rawStatus = doc.getString("status")?.uppercase(Locale.US) ?: "COMPLETED"
-                        val status = runCatching { TransactionStatus.valueOf(rawStatus) }
-                            .getOrDefault(TransactionStatus.COMPLETED)
+                        val status = when (rawStatus) {
+                            "SUCCESS", "COMPLETED" -> TransactionStatus.COMPLETED
+                            else -> runCatching { TransactionStatus.valueOf(rawStatus) }
+                                .getOrDefault(TransactionStatus.COMPLETED)
+                        }
+                        val rawType = doc.getString("type")?.uppercase(Locale.US)
+                            ?: if (senderId == "SYSTEM_DEMO") "DEMO_CREDIT" else "P2P_TRANSFER"
+                        val type = runCatching { TransactionType.valueOf(rawType) }
+                            .getOrDefault(TransactionType.P2P_TRANSFER)
                         val createdAt = doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L
                         WalletTransaction(
                             id = doc.id,
@@ -39,6 +47,9 @@ class FirestoreTransactionRepository(private val firebase: FirebaseProvider) : T
                             amountMinor = amountMinor,
                             status = status,
                             createdAtMillis = createdAt,
+                            type = type,
+                            description = doc.getString("description"),
+                            requestId = doc.getString("requestId"),
                         )
                     }.sortedByDescending { it.createdAtMillis }
                     trySend(list)

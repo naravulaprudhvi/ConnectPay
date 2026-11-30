@@ -25,28 +25,61 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connectpay.app.BuildConfig
 import com.connectpay.app.core.preferences.ThemeMode
+import com.connectpay.app.feature.notifications.data.BatteryOptimizationHelper
+import com.connectpay.app.feature.notifications.data.OneSignalManager
+import com.connectpay.app.feature.notifications.data.OneSignalStatus
 import com.connectpay.app.ui.components.ConnectPayTopBar
 
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
+    oneSignalManager: OneSignalManager? = null,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val oneSignalStatus by (oneSignalManager?.status ?: kotlinx.coroutines.flow.MutableStateFlow(OneSignalStatus()))
+        .collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val systemNotifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-        PackageManager.PERMISSION_GRANTED
+    var systemNotifGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    var batteryOptimizationIgnored by remember {
+        mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                systemNotifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
+                batteryOptimizationIgnored = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Scaffold(
         modifier = modifier,
@@ -117,11 +150,47 @@ fun SettingsScreen(
                         }
                     }
                     HorizontalDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Background execution (Battery)", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = if (batteryOptimizationIgnored) {
+                                    "Unrestricted (background alerts active)"
+                                } else {
+                                    "Optimized (may delay or block background alerts)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (batteryOptimizationIgnored) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                            )
+                        }
+                        TextButton(
+                            onClick = { BatteryOptimizationHelper.requestExemption(context) },
+                        ) {
+                            Text(if (batteryOptimizationIgnored) "Battery settings" else "Allow")
+                        }
+                    }
+                    HorizontalDivider()
                     SwitchRow(
-                        title = "Message notifications",
-                        subtitle = "Alert when another user sends you a chat message",
+                        title = "Private message notifications",
+                        subtitle = "Alert when another user sends a direct message",
                         checked = settings.messageNotificationsEnabled,
                         onCheckedChange = viewModel::setMessageNotificationsEnabled,
+                    )
+                    HorizontalDivider()
+                    SwitchRow(
+                        title = "Group message notifications",
+                        subtitle = "Alert when members post in group conversations",
+                        checked = settings.groupNotificationsEnabled,
+                        onCheckedChange = viewModel::setGroupNotificationsEnabled,
                     )
                     HorizontalDivider()
                     SwitchRow(
@@ -132,11 +201,38 @@ fun SettingsScreen(
                     )
                     HorizontalDivider()
                     SwitchRow(
+                        title = "Group payment request alerts",
+                        subtitle = "Alert on new QR requests, member payments, and expiry",
+                        checked = settings.requestNotificationsEnabled,
+                        onCheckedChange = viewModel::setRequestNotificationsEnabled,
+                    )
+                    HorizontalDivider()
+                    SwitchRow(
+                        title = "Account activity alerts",
+                        subtitle = "Alert on initial demo credit and account updates",
+                        checked = settings.accountNotificationsEnabled,
+                        onCheckedChange = viewModel::setAccountNotificationsEnabled,
+                    )
+                    HorizontalDivider()
+                    SwitchRow(
                         title = "Show message preview",
                         subtitle = "Off by default to keep private message text out of lock-screen banners",
                         checked = settings.showMessagePreviewInNotifications,
                         onCheckedChange = viewModel::setShowMessagePreview,
                     )
+                    if (oneSignalStatus.isConfigured && oneSignalManager != null) {
+                        HorizontalDivider()
+                        SwitchRow(
+                            title = "OneSignal push subscription",
+                            subtitle = if (oneSignalStatus.isPushOptedIn) {
+                                "Subscribed on this device"
+                            } else {
+                                "Opted out of OneSignal push notifications"
+                            },
+                            checked = oneSignalStatus.isPushOptedIn,
+                            onCheckedChange = { optIn -> oneSignalManager.setPushSubscriptionOptIn(optIn) },
+                        )
+                    }
                 }
             }
 

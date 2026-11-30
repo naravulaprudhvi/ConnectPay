@@ -144,6 +144,20 @@ class ContactsViewModelTest {
             assertEquals(openedCidByAlice, openedCidByBob)
             assertEquals(1, sharedConversations.value.size)
 
+            // Account A sends a message; Account B receives and replies in real time in the shared conversation.
+            val sharedMessages = MutableStateFlow<List<Message>>(emptyList())
+            val liveChatRepoA = FakeChatRepoWithState(sharedConversations, sharedMessages, senderOverride = alice.uid)
+            val liveChatRepoB = FakeChatRepoWithState(sharedConversations, sharedMessages, senderOverride = bob.uid)
+            liveChatRepoA.sendMessage(openedCidByAlice, bob.uid, "Hey Bob, coffee later?", null, false)
+            assertEquals(1, sharedMessages.value.size)
+            assertEquals("Hey Bob, coffee later?", sharedMessages.value.last().content)
+            assertEquals(1, sharedConversations.value.single().unreadCountFor(bob.uid))
+
+            liveChatRepoB.sendMessage(openedCidByBob, alice.uid, "Sure Alice, 5 PM works!", null, false)
+            assertEquals(2, sharedMessages.value.size)
+            assertEquals("Sure Alice, 5 PM works!", sharedMessages.value.last().content)
+            assertEquals(1, sharedConversations.value.single().unreadCountFor(alice.uid))
+
             // Search failure maps cryptic NOT_FOUND into actionable backend configuration error.
             val failingVm = ContactsViewModel(
                 authRepository = FakeAuthRepo(alice.uid),
@@ -252,10 +266,12 @@ class ContactsViewModelTest {
 
     private class FakeChatRepoWithState(
         private val flow: MutableStateFlow<List<Conversation>>,
+        private val messagesFlow: MutableStateFlow<List<Message>> = MutableStateFlow(emptyList()),
+        private val senderOverride: String = "uid_alice",
     ) : ChatRepository {
         override fun observeConversations(userId: String) = flow
-        override fun observeConversation(conversationId: String) = MutableStateFlow<Conversation?>(null)
-        override fun observeMessages(conversationId: String) = MutableStateFlow<List<Message>>(emptyList())
+        override fun observeConversation(conversationId: String) = MutableStateFlow(flow.value.firstOrNull { it.id == conversationId })
+        override fun observeMessages(conversationId: String) = messagesFlow
         override suspend fun getOrCreateConversation(currentUserId: String, otherUserId: String): Result<String> {
             val participants = listOf(currentUserId, otherUserId).sorted()
             val cid = "${participants[0]}_${participants[1]}"
@@ -276,7 +292,35 @@ class ContactsViewModelTest {
             content: String,
             imageUri: Uri?,
             isGroup: Boolean,
-        ) = Result.success(Unit)
+        ): Result<Unit> {
+            val msg = Message(
+                id = "msg_${messagesFlow.value.size + 1}",
+                conversationId = conversationId,
+                senderId = senderOverride,
+                receiverId = receiverId,
+                content = content,
+                sentAtMillis = System.currentTimeMillis(),
+                expiresAtMillis = System.currentTimeMillis() + 86_400_000L,
+            )
+            messagesFlow.value = messagesFlow.value + msg
+            flow.value = flow.value.map { conv ->
+                if (conv.id != conversationId) {
+                    conv
+                } else {
+                    val updatedUnread = conv.unreadCounts.toMutableMap().apply {
+                        if (receiverId.isNotBlank()) {
+                            this[receiverId] = (this[receiverId] ?: 0) + 1
+                        }
+                    }
+                    conv.copy(
+                        lastMessagePreview = content,
+                        lastMessageSenderId = senderOverride,
+                        unreadCounts = updatedUnread,
+                    )
+                }
+            }
+            return Result.success(Unit)
+        }
         override suspend fun markMessagesAsDelivered(
             conversationId: String,
             messageIds: List<String>,

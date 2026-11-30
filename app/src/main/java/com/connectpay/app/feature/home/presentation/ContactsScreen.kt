@@ -299,11 +299,11 @@ fun ContactsScreen(
 
                 if (data.users.isEmpty() && data.exactSearchMatch == null) {
                     EmptyState(
-                        title = if (data.query.isBlank()) "Your contacts list is private" else "No matching known contacts",
+                        title = if (data.query.isBlank()) "Find anyone on ConnectPay" else "No matching recent chats",
                         message = if (data.query.isBlank()) {
-                            "People you chat with appear here. To add someone new, search using their exact username or email above."
+                            "Search any registered user by exact username or email above to view their public profile and start chatting immediately."
                         } else {
-                            "Press Search to look up an exact username or email across ConnectPay."
+                            "Tap Find User above to search all registered ConnectPay accounts by exact username or email."
                         },
                         icon = Icons.Default.People,
                     )

@@ -21,7 +21,6 @@ data class ChannelDiagnostic(
 data class NotificationDiagnosticReport(
     val runtimePermissionGranted: Boolean,
     val appNotificationsEnabled: Boolean,
-    val batteryOptimizationIgnored: Boolean,
     val dndModeName: String,
     val dndBlocksNotifications: Boolean,
     val fcmTokenPrefix: String?,
@@ -47,7 +46,6 @@ object NotificationDiagnostics {
             PackageManager.PERMISSION_GRANTED
 
         val appEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
-        val batteryIgnored = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
         val sysManager = context.getSystemService(NotificationManager::class.java)
 
         val (dndName, dndBlocks) = when (sysManager?.currentInterruptionFilter) {
@@ -81,7 +79,6 @@ object NotificationDiagnostics {
         return NotificationDiagnosticReport(
             runtimePermissionGranted = runtimeGranted,
             appNotificationsEnabled = appEnabled,
-            batteryOptimizationIgnored = batteryIgnored,
             dndModeName = dndName,
             dndBlocksNotifications = dndBlocks,
             fcmTokenPrefix = prefix,

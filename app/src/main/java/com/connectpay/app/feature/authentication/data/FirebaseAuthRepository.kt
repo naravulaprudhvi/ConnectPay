@@ -95,10 +95,11 @@ class FirebaseAuthRepository(
                 ).await()
             }
 
+            val usernameLower = cleanName.lowercase(Locale.US)
             val profile = mapOf(
                 "uid" to uid,
                 "username" to cleanName,
-                "usernameLower" to cleanName.lowercase(Locale.US),
+                "usernameLower" to usernameLower,
                 "email" to cleanEmail,
                 "photoUrl" to null,
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -106,7 +107,13 @@ class FirebaseAuthRepository(
             val publicProfile = mapOf(
                 "uid" to uid,
                 "username" to cleanName,
-                "usernameLower" to cleanName.lowercase(Locale.US),
+                "usernameLower" to usernameLower,
+                "photoUrl" to null,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            val usernameIndex = mapOf(
+                "uid" to uid,
+                "username" to cleanName,
                 "photoUrl" to null,
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
@@ -114,6 +121,10 @@ class FirebaseAuthRepository(
                 val batch = firebase.firestore.batch()
                 batch.set(firebase.firestore.collection(FirestorePaths.USERS).document(uid), profile)
                 batch.set(firebase.firestore.collection(FirestorePaths.PUBLIC_PROFILES).document(uid), publicProfile)
+                batch.set(
+                    firebase.firestore.collection(FirestorePaths.PUBLIC_USERNAME_INDEX).document(usernameLower),
+                    usernameIndex,
+                )
                 batch.commit().await()
             } catch (e: Exception) {
                 runCatching { user.delete().await() }
@@ -155,13 +166,14 @@ class FirebaseAuthRepository(
             val fallbackName = (displayName?.takeIf { it.isNotBlank() }
                 ?: email.substringBefore("@").ifBlank { "ConnectPayUser" }).take(30)
             val normalizedName = if (fallbackName.length < 3) fallbackName.padEnd(3, '_') else fallbackName
+            val usernameLower = normalizedName.lowercase(Locale.US)
             val batch = firebase.firestore.batch()
             batch.set(
                 docRef,
                 mapOf(
                     "uid" to uid,
                     "username" to normalizedName,
-                    "usernameLower" to normalizedName.lowercase(Locale.US),
+                    "usernameLower" to usernameLower,
                     "email" to email.lowercase(Locale.US),
                     "photoUrl" to null,
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -172,25 +184,50 @@ class FirebaseAuthRepository(
                 mapOf(
                     "uid" to uid,
                     "username" to normalizedName,
-                    "usernameLower" to normalizedName.lowercase(Locale.US),
+                    "usernameLower" to usernameLower,
+                    "photoUrl" to null,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+            batch.set(
+                firebase.firestore.collection(FirestorePaths.PUBLIC_USERNAME_INDEX).document(usernameLower),
+                mapOf(
+                    "uid" to uid,
+                    "username" to normalizedName,
                     "photoUrl" to null,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
             )
             batch.commit().await()
         } else {
-            // Backfill separate publicProfiles/{uid} if a legacy user logs in.
+            // Backfill separate publicProfiles/{uid} and publicUsernameIndex/{usernameLower} on login.
+            val uname = snapshot.getString("username")?.takeIf { it.length >= 3 } ?: "ConnectPayUser"
+            val unameLower = uname.lowercase(Locale.US)
+            val photoUrl = snapshot.getString("photoUrl")
             val pubRef = firebase.firestore.collection(FirestorePaths.PUBLIC_PROFILES).document(uid)
             val pubSnap = runCatching { pubRef.get().await() }.getOrNull()
             if (pubSnap == null || !pubSnap.exists()) {
-                val uname = snapshot.getString("username")?.takeIf { it.length >= 3 } ?: "ConnectPayUser"
                 runCatching {
                     pubRef.set(
                         mapOf(
                             "uid" to uid,
                             "username" to uname,
-                            "usernameLower" to uname.lowercase(Locale.US),
-                            "photoUrl" to snapshot.getString("photoUrl"),
+                            "usernameLower" to unameLower,
+                            "photoUrl" to photoUrl,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+            }
+            val indexRef = firebase.firestore.collection(FirestorePaths.PUBLIC_USERNAME_INDEX).document(unameLower)
+            val indexSnap = runCatching { indexRef.get().await() }.getOrNull()
+            if (indexSnap == null || !indexSnap.exists()) {
+                runCatching {
+                    indexRef.set(
+                        mapOf(
+                            "uid" to uid,
+                            "username" to uname,
+                            "photoUrl" to photoUrl,
                             "updatedAt" to FieldValue.serverTimestamp(),
                         ),
                     ).await()

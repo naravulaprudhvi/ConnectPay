@@ -85,20 +85,35 @@ export const lookupUserByIdentifier = onCall(async (request) => {
     return { found: false, profile: null };
   }
 
-  await db
-    .collection("publicProfiles")
-    .doc(targetUid)
-    .set(
-      {
-        uid: targetUid,
-        username: resolvedUsername,
-        usernameLower: resolvedUsername.toLowerCase(),
-        photoUrl,
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    )
-    .catch(() => undefined);
+  await Promise.all([
+    db
+      .collection("publicProfiles")
+      .doc(targetUid)
+      .set(
+        {
+          uid: targetUid,
+          username: resolvedUsername,
+          usernameLower: resolvedUsername.toLowerCase(),
+          photoUrl,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      )
+      .catch(() => undefined),
+    db
+      .collection("publicUsernameIndex")
+      .doc(resolvedUsername.toLowerCase())
+      .set(
+        {
+          uid: targetUid,
+          username: resolvedUsername,
+          photoUrl,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      )
+      .catch(() => undefined),
+  ]);
 
   return {
     found: true,

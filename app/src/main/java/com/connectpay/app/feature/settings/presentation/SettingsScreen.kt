@@ -41,7 +41,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connectpay.app.BuildConfig
 import com.connectpay.app.core.preferences.ThemeMode
-import com.connectpay.app.feature.notifications.data.BatteryOptimizationHelper
 import com.connectpay.app.feature.notifications.data.OneSignalManager
 import com.connectpay.app.feature.notifications.data.OneSignalStatus
 import com.connectpay.app.ui.components.ConnectPayTopBar
@@ -64,9 +63,6 @@ fun SettingsScreen(
                 PackageManager.PERMISSION_GRANTED,
         )
     }
-    var batteryOptimizationIgnored by remember {
-        mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
-    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -74,7 +70,6 @@ fun SettingsScreen(
                 systemNotifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                     ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
                     PackageManager.PERMISSION_GRANTED
-                batteryOptimizationIgnored = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -147,35 +142,6 @@ fun SettingsScreen(
                             },
                         ) {
                             Text("App settings")
-                        }
-                    }
-                    HorizontalDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Background execution (Battery)", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                text = if (batteryOptimizationIgnored) {
-                                    "Unrestricted (background alerts active)"
-                                } else {
-                                    "Optimized (may delay or block background alerts)"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (batteryOptimizationIgnored) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.error
-                                },
-                            )
-                        }
-                        TextButton(
-                            onClick = { BatteryOptimizationHelper.requestExemption(context) },
-                        ) {
-                            Text(if (batteryOptimizationIgnored) "Battery settings" else "Allow")
                         }
                     }
                     HorizontalDivider()

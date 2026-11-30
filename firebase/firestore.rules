@@ -96,6 +96,35 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Exact-username lookup index (`publicUsernameIndex/{usernameLower}`).
+    // Direct get by exact lowercase username is permitted to signed-in users; listing is forbidden.
+    match /publicUsernameIndex/{usernameLower} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'photoUrl', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['uid', 'username', 'updatedAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.username is string
+        && request.resource.data.username.size() >= 3
+        && request.resource.data.username.size() <= 30
+        && request.resource.data.username.lower() == usernameLower
+        && (!('photoUrl' in request.resource.data) || request.resource.data.photoUrl == null || request.resource.data.photoUrl is string)
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isSignedIn()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid', 'username', 'photoUrl', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['uid', 'username', 'updatedAt'])
+        && request.resource.data.username is string
+        && request.resource.data.username.size() >= 3
+        && request.resource.data.username.size() <= 30
+        && request.resource.data.username.lower() == usernameLower
+        && (!('photoUrl' in request.resource.data) || request.resource.data.photoUrl == null || request.resource.data.photoUrl is string)
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isSignedIn() && resource.data.uid == request.auth.uid;
+    }
+
     // Wallet balances, ledger records, idempotency keys, and payment requests are NEVER client-writable.
     match /wallets/{uid} {
       allow read: if isOwner(uid);

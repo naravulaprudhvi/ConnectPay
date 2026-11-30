@@ -1,7 +1,6 @@
 package com.connectpay.app.navigation
 
 import android.Manifest
-import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,17 +12,21 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
@@ -55,10 +58,11 @@ import com.connectpay.app.feature.home.presentation.ContactsViewModel
 import com.connectpay.app.feature.home.presentation.HomeScreen
 import com.connectpay.app.feature.home.presentation.HomeViewModel
 import com.connectpay.app.feature.notifications.data.ActiveChatTracker
-import com.connectpay.app.feature.notifications.data.BatteryOptimizationHelper
 import com.connectpay.app.feature.notifications.data.NotificationDeepLinkParser
 import com.connectpay.app.feature.notifications.data.NotificationHelper
+import com.connectpay.app.feature.notifications.data.NotificationPermissionHelper
 import com.connectpay.app.feature.notifications.presentation.NotificationsScreen
+import kotlinx.coroutines.launch
 import com.connectpay.app.feature.notifications.presentation.NotificationsViewModel
 import com.connectpay.app.feature.profile.presentation.ProfileScreen
 import com.connectpay.app.feature.profile.presentation.ProfileViewModel
@@ -106,23 +110,23 @@ fun ConnectPayNavHost(
     val showBottomBar = BottomTab.entries.any { it.route == currentRoute }
 
     val context = LocalContext.current
-    val maybePromptBatteryOptimization = {
-        if (!BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context) &&
-            !container.preferences.hasPromptedBatteryOptimization()
-        ) {
-            container.preferences.markBatteryOptimizationPrompted()
-            BatteryOptimizationHelper.requestExemption(context)
-        }
-    }
+    val scope = rememberCoroutineScope()
+    var showNotificationRationaleDialog by rememberSaveable { mutableStateOf(false) }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { _ ->
-        maybePromptBatteryOptimization()
+    ) { granted ->
+        if (granted && container.oneSignalManager.isConfigured) {
+            scope.launch {
+                container.oneSignalManager.requestNotificationPermission(fallbackToSettings = false)
+            }
+        }
     }
 
     var lastSyncedUid by rememberSaveable { mutableStateOf<String?>(null) }
 
-    // Sync FCM + OneSignal user identity, start conversation sync, request Android 13+ notification permission, and request battery exemption once when signed in.
+    // Sync FCM + OneSignal user identity, start conversation sync, and offer a one-time explained
+    // notification permission prompt on Android 13+ (never repeatedly after denial, no battery exemption).
     LaunchedEffect(sessionState) {
         if (sessionState == SessionState.SignedIn) {
             val uid = container.authRepository.currentUserId
@@ -133,20 +137,56 @@ fun ConnectPayNavHost(
                 container.chatSyncCoordinator.startForUser(uid)
                 container.walletRepository.ensureWallet()
             }
-            if (container.oneSignalManager.isConfigured) {
-                container.oneSignalManager.requestNotificationPermission(fallbackToSettings = false)
-                maybePromptBatteryOptimization()
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            } else {
-                maybePromptBatteryOptimization()
+            if (NotificationPermissionHelper.shouldShowOneTimePrePrompt(context)) {
+                showNotificationRationaleDialog = true
             }
         } else if (sessionState == SessionState.SignedOut) {
             lastSyncedUid = null
+            showNotificationRationaleDialog = false
         }
+    }
+
+    if (showNotificationRationaleDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                NotificationPermissionHelper.markPermissionRequested(context)
+                container.preferences.markNotificationPermissionPrompted()
+                showNotificationRationaleDialog = false
+            },
+            title = { Text("Enable ConnectPay notifications") },
+            text = {
+                Text(
+                    "ConnectPay uses notification permission on Android 13+ to alert you in real time " +
+                        "when you receive chat messages, money transfers, or group payment requests — " +
+                        "even when you switch apps or your screen is locked.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        NotificationPermissionHelper.markPermissionRequested(context)
+                        container.preferences.markNotificationPermissionPrompted()
+                        showNotificationRationaleDialog = false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                ) {
+                    Text("Allow Notifications")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        NotificationPermissionHelper.markPermissionRequested(context)
+                        container.preferences.markNotificationPermissionPrompted()
+                        showNotificationRationaleDialog = false
+                    },
+                ) {
+                    Text("Not now")
+                }
+            },
+        )
     }
 
     // Handle deep-link navigation when tapping an FCM or OneSignal push notification.

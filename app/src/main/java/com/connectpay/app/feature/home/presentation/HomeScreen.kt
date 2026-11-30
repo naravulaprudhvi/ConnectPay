@@ -74,7 +74,7 @@ import com.connectpay.app.core.common.DateTimeFormatter
 import com.connectpay.app.core.common.UiState
 import com.connectpay.app.feature.chat.domain.model.ConversationType
 import com.connectpay.app.feature.home.domain.model.HomeDashboard
-import com.connectpay.app.feature.notifications.data.BatteryOptimizationHelper
+import com.connectpay.app.feature.notifications.data.NotificationPermissionHelper
 import com.connectpay.app.ui.components.ConnectPayWordmark
 import com.connectpay.app.ui.components.SectionHeader
 import com.connectpay.app.ui.components.TransactionRow
@@ -159,27 +159,24 @@ private fun HomeDashboardContent(
     val currentUid = dashboard.currentUser?.uid.orEmpty()
     val context = LocalContext.current
     var runtimeNotifGranted by remember {
-        mutableStateOf(
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED,
-        )
+        mutableStateOf(NotificationPermissionHelper.hasNotificationPermission(context))
     }
     var systemNotifEnabled by remember {
         mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled())
     }
-    var batteryOptimizationIgnored by remember {
-        mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
+    var canRequestRuntime by remember {
+        mutableStateOf(NotificationPermissionHelper.canRequestRuntimePermission(context))
+    }
+    var bannerDismissed by remember {
+        mutableStateOf(NotificationPermissionHelper.isRationaleBannerDismissed(context))
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                runtimeNotifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                    PackageManager.PERMISSION_GRANTED
+                runtimeNotifGranted = NotificationPermissionHelper.hasNotificationPermission(context)
                 systemNotifEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
-                batteryOptimizationIgnored = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+                canRequestRuntime = NotificationPermissionHelper.canRequestRuntimePermission(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -189,6 +186,7 @@ private fun HomeDashboardContent(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         runtimeNotifGranted = granted
+        canRequestRuntime = NotificationPermissionHelper.canRequestRuntimePermission(context)
     }
 
     LazyColumn(
@@ -216,7 +214,7 @@ private fun HomeDashboardContent(
             }
         }
 
-        if (!runtimeNotifGranted || !systemNotifEnabled) {
+        if ((!runtimeNotifGranted || !systemNotifEnabled) && !bannerDismissed) {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -242,58 +240,40 @@ private fun HomeDashboardContent(
                             )
                         }
                         Text(
-                            text = "Enable notification permission in Android settings to receive heads-up popups for messages, transfers, and QR payment requests.",
+                            text = "Notification permission lets ConnectPay alert you about new messages, transfers, and QR payment requests while the app is closed or your screen is locked.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!runtimeNotifGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            if (!runtimeNotifGranted && canRequestRuntime && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 FilledTonalButton(
-                                    onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                    onClick = {
+                                        NotificationPermissionHelper.markPermissionRequested(context)
+                                        permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    },
                                 ) {
                                     Text("Allow")
                                 }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        }
+                                        context.startActivity(intent)
+                                    },
+                                ) {
+                                    Text("Notification Settings")
+                                }
                             }
-                            OutlinedButton(
+                            TextButton(
                                 onClick = {
-                                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                    }
-                                    context.startActivity(intent)
+                                    NotificationPermissionHelper.dismissRationaleBanner(context)
+                                    bannerDismissed = true
                                 },
                             ) {
-                                Text("Android Settings")
+                                Text("Dismiss")
                             }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (runtimeNotifGranted && systemNotifEnabled && !batteryOptimizationIgnored) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "Allow unrestricted background alerts",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                        Text(
-                            text = "Disable battery optimization for ConnectPay so incoming messages and payments arrive immediately when the app is in the background.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                        FilledTonalButton(
-                            onClick = { BatteryOptimizationHelper.requestExemption(context) },
-                        ) {
-                            Text("Allow Unrestricted")
                         }
                     }
                 }

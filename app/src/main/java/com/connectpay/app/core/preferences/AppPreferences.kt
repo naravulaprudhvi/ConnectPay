@@ -118,15 +118,15 @@ class AppPreferences(private val context: Context) {
         context.settingsDataStore.edit { it[Keys.SHOW_MESSAGE_PREVIEW] = show }
     }
 
-    fun hasPromptedBatteryOptimization(): Boolean =
-        syncMirrorPrefs.getBoolean(KEY_BATTERY_OPT_PROMPTED, false)
+    fun hasPromptedNotificationPermission(): Boolean =
+        syncMirrorPrefs.getBoolean(KEY_NOTIF_PERM_PROMPTED, false)
 
-    fun markBatteryOptimizationPrompted() {
-        syncMirrorPrefs.edit().putBoolean(KEY_BATTERY_OPT_PROMPTED, true).apply()
+    fun markNotificationPermissionPrompted() {
+        syncMirrorPrefs.edit().putBoolean(KEY_NOTIF_PERM_PROMPTED, true).apply()
     }
 
     private companion object {
         const val SYNC_MIRROR_PREFS = "connectpay_settings_sync_mirror"
-        const val KEY_BATTERY_OPT_PROMPTED = "battery_opt_prompted"
+        const val KEY_NOTIF_PERM_PROMPTED = "notif_perm_prompted"
     }
 }

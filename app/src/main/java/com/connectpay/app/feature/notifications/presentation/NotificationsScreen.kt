@@ -74,10 +74,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connectpay.app.core.common.DateTimeFormatter
 import com.connectpay.app.core.common.UiState
-import com.connectpay.app.feature.notifications.data.BatteryOptimizationHelper
 import com.connectpay.app.feature.notifications.data.FcmTokenManager
 import com.connectpay.app.feature.notifications.data.NotificationDiagnostics
 import com.connectpay.app.feature.notifications.data.NotificationHelper
+import com.connectpay.app.feature.notifications.data.NotificationPermissionHelper
 import com.connectpay.app.feature.notifications.data.OneSignalManager
 import com.connectpay.app.feature.notifications.domain.model.AppNotification
 import com.connectpay.app.feature.notifications.domain.model.NotificationType
@@ -105,11 +105,10 @@ fun NotificationsScreen(
     val scope = rememberCoroutineScope()
 
     var hasPermission by remember {
-        mutableStateOf(
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED,
-        )
+        mutableStateOf(NotificationPermissionHelper.hasNotificationPermission(context))
+    }
+    var canAskRuntime by remember {
+        mutableStateOf(NotificationPermissionHelper.canRequestRuntimePermission(context))
     }
     var showDiagnostics by remember { mutableStateOf(false) }
     var diagRefreshTrigger by remember { mutableStateOf(0) }
@@ -118,9 +117,8 @@ fun NotificationsScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                hasPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                    PackageManager.PERMISSION_GRANTED
+                hasPermission = NotificationPermissionHelper.hasNotificationPermission(context)
+                canAskRuntime = NotificationPermissionHelper.canRequestRuntimePermission(context)
                 diagRefreshTrigger++
             }
         }
@@ -132,6 +130,7 @@ fun NotificationsScreen(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         hasPermission = granted
+        canAskRuntime = NotificationPermissionHelper.canRequestRuntimePermission(context)
         diagRefreshTrigger++
     }
 
@@ -181,14 +180,30 @@ fun NotificationsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Enable push notifications", style = MaterialTheme.typography.titleSmall)
                                 Text(
-                                    "Allow Android notifications to see heads-up chat & payment pop-ups.",
+                                    "ConnectPay uses notifications to alert you about new messages, transfers, and QR payment requests.",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
-                            FilledTonalButton(
-                                onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                            ) {
-                                Text("Allow")
+                            if (canAskRuntime) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        NotificationPermissionHelper.markPermissionRequested(context)
+                                        permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    },
+                                ) {
+                                    Text("Allow")
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        }
+                                        context.startActivity(intent)
+                                    },
+                                ) {
+                                    Text("Settings")
+                                }
                             }
                         }
                     }
@@ -262,15 +277,6 @@ fun NotificationsScreen(
                     Text(
                         "App Notifications: ${if (report.appNotificationsEnabled) "Enabled" else "Blocked by OS"}",
                         style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        "Battery Optimization: ${if (report.batteryOptimizationIgnored) "Unrestricted (Background OK)" else "Optimized (May block background alerts)"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (report.batteryOptimizationIgnored) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.error
-                        },
                     )
                     Text(
                         "Do Not Disturb: ${report.dndModeName}",
@@ -357,14 +363,6 @@ fun NotificationsScreen(
                             modifier = Modifier.weight(1f),
                         ) {
                             Text("Sync FCM")
-                        }
-                    }
-                    if (!report.batteryOptimizationIgnored) {
-                        OutlinedButton(
-                            onClick = { BatteryOptimizationHelper.requestExemption(context) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Allow Unrestricted Background Execution")
                         }
                     }
                     Button(

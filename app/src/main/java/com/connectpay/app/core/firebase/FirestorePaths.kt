@@ -7,6 +7,7 @@ package com.connectpay.app.core.firebase
 object FirestorePaths {
     const val USERS = "users"
     const val PUBLIC_PROFILES = "publicProfiles"
+    const val PUBLIC_USERNAME_INDEX = "publicUsernameIndex"
     const val WALLETS = "wallets"
     const val TRANSACTIONS = "transactions"
     const val CONVERSATIONS = "conversations"

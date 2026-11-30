@@ -106,21 +106,36 @@ export async function lookupUserByExactIdentifierServer(
     return { found: false, profile: null };
   }
 
-  // Ensure separate publicProfiles/{uid} record stays populated for direct UID reads.
-  await db
-    .collection("publicProfiles")
-    .doc(targetUid)
-    .set(
-      {
-        uid: targetUid,
-        username: resolvedUsername,
-        usernameLower: resolvedUsername.toLowerCase(),
-        photoUrl,
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    )
-    .catch(() => undefined);
+  // Ensure separate publicProfiles/{uid} and exact-username index stay populated.
+  await Promise.all([
+    db
+      .collection("publicProfiles")
+      .doc(targetUid)
+      .set(
+        {
+          uid: targetUid,
+          username: resolvedUsername,
+          usernameLower: resolvedUsername.toLowerCase(),
+          photoUrl,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      )
+      .catch(() => undefined),
+    db
+      .collection("publicUsernameIndex")
+      .doc(resolvedUsername.toLowerCase())
+      .set(
+        {
+          uid: targetUid,
+          username: resolvedUsername,
+          photoUrl,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      )
+      .catch(() => undefined),
+  ]);
 
   return {
     found: true,

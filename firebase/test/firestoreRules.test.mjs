@@ -89,6 +89,11 @@ test("Firestore rules: strict user isolation, no enumeration, immutable wallets/
     usernameLower: { stringValue: "alice" },
     updatedAt: ts,
   });
+  await seedDoc("publicUsernameIndex/alice", {
+    uid: { stringValue: "alice" },
+    username: { stringValue: "Alice" },
+    updatedAt: ts,
+  });
   await seedDoc("wallets/alice", {
     userId: { stringValue: "alice" },
     balanceMinor: { integerValue: "1000000" },
@@ -140,9 +145,40 @@ test("Firestore rules: strict user isolation, no enumeration, immutable wallets/
   assert.equal((await fsGet("users/alice", null)).status, 403);
   assert.equal((await fsList("users", "bob", 1)).status, 403);
 
-  // 2. Public profiles: direct get allowed when signed in, collection listing denied, email field forbidden
+  // 2. Public profiles & exact username index: direct get allowed when signed in, collection listing denied, email field forbidden
   assert.equal((await fsGet("publicProfiles/alice", "bob")).status, 200);
   assert.equal((await fsList("publicProfiles", "bob", 1)).status, 403);
+  assert.equal((await fsGet("publicUsernameIndex/alice", "bob")).status, 200);
+  assert.equal((await fsList("publicUsernameIndex", "bob", 1)).status, 403);
+  assert.equal(
+    (
+      await fsPatch(
+        "publicUsernameIndex/alice",
+        {
+          uid: { stringValue: "bob" },
+          username: { stringValue: "Alice" },
+          updatedAt: ts,
+        },
+        "bob"
+      )
+    ).status,
+    403
+  );
+  assert.equal(
+    (
+      await fsPatch(
+        "publicUsernameIndex/bob",
+        {
+          uid: { stringValue: "bob" },
+          username: { stringValue: "Bob" },
+          email: { stringValue: "leak@evil.com" },
+          updatedAt: ts,
+        },
+        "bob"
+      )
+    ).status,
+    403
+  );
   assert.equal(
     (
       await fsPatch(

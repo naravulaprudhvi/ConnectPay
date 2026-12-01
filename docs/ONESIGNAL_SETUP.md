@@ -60,8 +60,8 @@ Security & reliability guarantees on `render-notification-server`:
 1. Install the debug APK built with `ONESIGNAL_APP_ID` and `app/google-services.json` on a physical Android device with Google Play Services.
 2. Sign in with a ConnectPay account and grant **Notifications** permission when prompted.
 3. Open **Notifications -> Notification Diagnostics** (bug icon) and verify:
-   - `OneSignal: Subscribed (...)`
-   - `Battery Optimization: Unrestricted (Background OK)`
-   - All notification channels show `High (Heads-up enabled)`.
+   - `Notifications Permission: Granted` and `OneSignal: Subscribed (...)`
+   - `Render Backend: https://...` and all notification channels show `High (Heads-up enabled)`.
+   > For full project setup, environment variables, and troubleshooting, see [`SETUP.md`](../SETUP.md) and [`ENVIRONMENT.md`](../ENVIRONMENT.md).
 4. Check `GET https://<your-render-url>/health` and confirm `firebaseAdminReady: true` and `oneSignalConfigured: true`.
 5. Send a message, P2P transfer, or group payment request between two test accounts (or call `POST /api/notifications/onesignal/test` with a valid Firebase ID token) and verify deep-link navigation in foreground, background, and killed states.

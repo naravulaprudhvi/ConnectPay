@@ -14,6 +14,7 @@ captures/
 # IDE
 .idea/
 .DS_Store
+Thumbs.db
 
 # Secrets & Firebase config (never commit real values)
 app/google-services.json
@@ -32,6 +33,7 @@ serviceAccount*.json
 
 # Firebase tooling
 .firebase/
+*.log
 firebase-debug.log
 firestore-debug.log
 ui-debug.log

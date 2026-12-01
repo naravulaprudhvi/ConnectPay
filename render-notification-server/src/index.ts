@@ -29,6 +29,18 @@ import {
   lookupUserByExactIdentifierServer,
 } from "./services/userLookupService";
 import { WalletEnsureResult, ensureWalletServer, executeWalletTransferServer } from "./services/walletService";
+import {
+  CompleteProPaymentResult,
+  CreateProPaymentResult,
+  ProPaymentDetailsResult,
+  ProStatusApiResult,
+  completeProPaymentServer,
+  createProPaymentServer,
+  getProPaymentDetailsServer,
+  getProStatusServer,
+  renderProPaymentWebpageHtml,
+} from "./services/proSubscriptionService";
+import { escapeHtml } from "./services/proSubscriptionCore";
 
 export interface CreateAppOptions {
   authMiddleware?: RequestHandler;
@@ -40,6 +52,13 @@ export interface CreateAppOptions {
   dispatchOneSignalTest?: (uid: string) => Promise<OneSignalDispatchResult>;
   sendDebugPush?: (params: { uid: string; title?: string; body?: string }) => Promise<DebugPushResult>;
   ensureWallet?: (uid: string) => Promise<WalletEnsureResult>;
+  createProPayment?: (params: { uid: string; baseUrl?: string }) => Promise<CreateProPaymentResult>;
+  getProPaymentDetails?: (paymentId: unknown) => Promise<ProPaymentDetailsResult>;
+  completeProPayment?: (params: {
+    paymentId: unknown;
+    authenticatedUid?: string;
+  }) => Promise<CompleteProPaymentResult>;
+  getProStatus?: (uid: string) => Promise<ProStatusApiResult>;
   getListenersStatus?: () => FirestoreListenersStatus;
   getOneSignalConfigured?: () => boolean;
   onHealthPing?: () => void;
@@ -76,6 +95,10 @@ export function createApp(options: CreateAppOptions = {}) {
       }));
   const sendDebugPush = options.sendDebugPush ?? sendDebugPushToUid;
   const ensureWallet = options.ensureWallet ?? ensureWalletServer;
+  const createProPayment = options.createProPayment ?? createProPaymentServer;
+  const getProPaymentDetails = options.getProPaymentDetails ?? getProPaymentDetailsServer;
+  const completeProPayment = options.completeProPayment ?? completeProPaymentServer;
+  const getProStatus = options.getProStatus ?? getProStatusServer;
   const getOneSignalConfigured =
     options.getOneSignalConfigured ?? (() => resolveOneSignalEnvConfig().configured);
   const rateLimitMax = options.rateLimitMax ?? 120;
@@ -85,6 +108,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.use(helmet());
   app.use(express.json({ limit: "16kb" }));
+  app.use(express.urlencoded({ extended: false, limit: "16kb" }));
 
   const notificationLimiter = rateLimit({
     windowMs: 60 * 1000,
@@ -449,6 +473,127 @@ export function createApp(options: CreateAppOptions = {}) {
         });
         res.status(200).json(result);
       } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // ----- ConnectPay Pro (₹1 Demo QR Subscription) -----
+
+  app.post(
+    "/api/pro/create-payment",
+    authMiddleware,
+    notificationLimiter,
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const uid = req.authenticatedUid;
+        if (!uid) {
+          res.status(401).json({ error: "Authentication required." });
+          return;
+        }
+        const host = req.get("host");
+        const proto = req.protocol || "https";
+        const requestBaseUrl =
+          process.env.PUBLIC_BACKEND_URL?.trim() || (host ? `${proto}://${host}` : undefined);
+        const result = await createProPayment({ uid, baseUrl: requestBaseUrl });
+        res.status(200).json({ ok: true, ...result });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.get(
+    "/api/pro/status",
+    authMiddleware,
+    notificationLimiter,
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      try {
+        const uid = req.authenticatedUid;
+        if (!uid) {
+          res.status(401).json({ error: "Authentication required." });
+          return;
+        }
+        const status = await getProStatus(uid);
+        res.status(200).json({ ok: true, ...status });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.get(
+    "/api/pro/payment/:paymentId",
+    notificationLimiter,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const payment = await getProPaymentDetails(req.params.paymentId);
+        res.status(200).json({ ok: true, payment });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.post(
+    "/api/pro/complete-payment",
+    notificationLimiter,
+    async (req: Request, res: Response, next: NextFunction) => {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const isHtml = body.responseMode === "html";
+      const paymentId = body.paymentId;
+
+      try {
+        const completion = await completeProPayment({ paymentId });
+        if (isHtml) {
+          const payment = await getProPaymentDetails(paymentId);
+          res
+            .status(200)
+            .type("html")
+            .send(renderProPaymentWebpageHtml({ payment, completion }));
+          return;
+        }
+        if (completion.alreadyCompleted) {
+          res.status(409).json({
+            ...completion,
+            error: "This demo payment was already completed. Subscription was not extended twice.",
+          });
+          return;
+        }
+        res.status(200).json(completion);
+      } catch (err) {
+        if (isHtml && err instanceof HttpError) {
+          const payment = await getProPaymentDetails(paymentId).catch(() => null);
+          if (payment) {
+            res
+              .status(err.statusCode)
+              .type("html")
+              .send(renderProPaymentWebpageHtml({ payment, errorMessage: err.message }));
+            return;
+          }
+        }
+        next(err);
+      }
+    }
+  );
+
+  app.get(
+    "/pro/pay/:paymentId",
+    notificationLimiter,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const payment = await getProPaymentDetails(req.params.paymentId);
+        res.status(200).type("html").send(renderProPaymentWebpageHtml({ payment }));
+      } catch (err) {
+        if (err instanceof HttpError) {
+          res
+            .status(err.statusCode)
+            .type("html")
+            .send(
+              `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>ConnectPay Pro</title></head><body style="font-family:sans-serif;padding:32px;text-align:center;"><h2>ConnectPay Pro Demo Payment</h2><p>${escapeHtml(err.message)}</p></body></html>`
+            );
+          return;
+        }
         next(err);
       }
     }

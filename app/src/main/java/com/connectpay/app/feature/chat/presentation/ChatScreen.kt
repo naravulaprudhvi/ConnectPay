@@ -40,30 +40,39 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -114,11 +123,13 @@ fun ChatScreen(
     onSendMoney: (receiverId: String) -> Unit,
     onCreateGroupRequest: (conversationId: String) -> Unit,
     onOpenGroupRequest: (requestId: String) -> Unit,
+    onOpenPro: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val data = (state as? UiState.Success)?.data
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner, data?.conversationId) {
@@ -148,6 +159,10 @@ fun ChatScreen(
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
     var previewImageUrl by remember { mutableStateOf<String?>(null) }
     var showGroupInfo by remember { mutableStateOf(false) }
+    var showChatManagementMenu by remember { mutableStateOf(false) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var showChatInsightsDialog by remember { mutableStateOf(false) }
+    var upgradeFeaturePrompt by remember { mutableStateOf<String?>(null) }
     var selectedMessageForOptions by remember { mutableStateOf<Message?>(null) }
     var messageToConfirmDeleteEveryone by remember { mutableStateOf<Message?>(null) }
     val composerFocusRequester = remember { FocusRequester() }
@@ -180,11 +195,47 @@ fun ChatScreen(
                             }
                         }
                         if (data?.otherUser != null) {
-                            Box(modifier = Modifier.padding(end = 10.dp)) {
+                            Box(modifier = Modifier.padding(end = 4.dp)) {
                                 UserAvatar(
                                     displayName = data.otherUser.username,
                                     photoUrl = data.otherUser.photoUrl,
                                     size = 34.dp,
+                                )
+                            }
+                        }
+                    }
+                    if (data != null) {
+                        Box {
+                            IconButton(onClick = { showChatManagementMenu = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "Chat Management")
+                            }
+                            DropdownMenu(
+                                expanded = showChatManagementMenu,
+                                onDismissRequest = { showChatManagementMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.CleaningServices, contentDescription = null) },
+                                    text = { Text("Clear chat history (PRO)") },
+                                    onClick = {
+                                        showChatManagementMenu = false
+                                        if (data.isCurrentUserProActive) {
+                                            showClearHistoryDialog = true
+                                        } else {
+                                            upgradeFeaturePrompt = "Clear complete chat history"
+                                        }
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.WorkspacePremium, contentDescription = null) },
+                                    text = { Text("Chat insights & export (PRO)") },
+                                    onClick = {
+                                        showChatManagementMenu = false
+                                        if (data.isCurrentUserProActive) {
+                                            showChatInsightsDialog = true
+                                        } else {
+                                            upgradeFeaturePrompt = "Pro chat management & summary"
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -475,7 +526,11 @@ fun ChatScreen(
                                 .clip(MaterialTheme.shapes.small)
                                 .clickable {
                                     selectedMessageForOptions = null
-                                    messageToConfirmDeleteEveryone = targetMsg
+                                    if (data.isCurrentUserProActive) {
+                                        messageToConfirmDeleteEveryone = targetMsg
+                                    } else {
+                                        upgradeFeaturePrompt = "Delete messages for everyone"
+                                    }
                                 }
                                 .padding(vertical = 12.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -486,14 +541,28 @@ fun ChatScreen(
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.error,
                             )
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        "Delete for everyone",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                    StatusBadge(
+                                        text = "PRO",
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
                                 Text(
-                                    "Delete for everyone",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                                Text(
-                                    "Removes this message for all participants.",
+                                    text = if (data.isCurrentUserProActive) {
+                                        "Removes this message for all participants."
+                                    } else {
+                                        "ConnectPay Pro feature (₹1 / 30 days)."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -538,6 +607,131 @@ fun ChatScreen(
             dismissButton = {
                 TextButton(onClick = { messageToConfirmDeleteEveryone = null }) {
                     Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showClearHistoryDialog && data != null) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            title = { Text("Clear complete chat history?") },
+            text = {
+                Text(
+                    "All existing messages in this conversation will be cleared from your view. Your transaction history and the other participant's copy are not affected.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    onClick = {
+                        showClearHistoryDialog = false
+                        viewModel.clearChatHistory()
+                    },
+                ) {
+                    Text("Clear History")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showChatInsightsDialog && data != null) {
+        val visibleMessages = data.messages
+        val sentByMe = visibleMessages.count { it.senderId == data.currentUserId }
+        val photoCount = visibleMessages.count { !it.imageUrl.isNullOrBlank() && !it.deletedForEveryone }
+        val transcript = remember(visibleMessages, data.memberDirectory, data.currentUserId) {
+            visibleMessages.joinToString("\n") { msg ->
+                val who = if (msg.senderId == data.currentUserId) {
+                    "You"
+                } else {
+                    data.memberDirectory[msg.senderId]?.username ?: "Contact"
+                }
+                val time = DateTimeFormatter.formatMessageTime(msg.sentAtMillis)
+                "[$time] $who: ${msg.content}"
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showChatInsightsDialog = false },
+            title = { Text("Chat Insights (ConnectPay Pro)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Visible messages: ${visibleMessages.size}", style = MaterialTheme.typography.bodyMedium)
+                    Text("Messages sent by you: $sentByMe", style = MaterialTheme.typography.bodyMedium)
+                    Text("Photos shared: $photoCount", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Retention: Messages auto-delete 15 days after creation. Wallet & transaction records remain permanent.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = transcript.isNotBlank(),
+                    onClick = {
+                        clipboard.setText(AnnotatedString(transcript))
+                        showChatInsightsDialog = false
+                    },
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Copy Summary")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showChatInsightsDialog = false }) {
+                    Text("Close")
+                }
+            },
+        )
+    }
+
+    upgradeFeaturePrompt?.let { featureName ->
+        AlertDialog(
+            onDismissRequest = { upgradeFeaturePrompt = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.WorkspacePremium,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+            title = { Text("ConnectPay Pro Required") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "\"$featureName\" is a ConnectPay Pro feature.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        text = "Upgrade to ConnectPay Pro for ₹1 (30-day simulated demo subscription) to unlock Delete for Everyone, Clear Complete Chat History, Profile Pro Badge, and Chat Management.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        upgradeFeaturePrompt = null
+                        onOpenPro()
+                    },
+                ) {
+                    Text("Upgrade to Pro (₹1)")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { upgradeFeaturePrompt = null }) {
+                    Text("Not Now")
                 }
             },
         )

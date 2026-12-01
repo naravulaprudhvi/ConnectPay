@@ -29,6 +29,7 @@ object Routes {
     const val TRANSACTIONS = "transactions"
     const val NOTIFICATIONS = "notifications"
     const val SETTINGS = "settings"
+    const val PRO = "pro"
 
     const val QR_SCANNER = "qr_scanner"
     const val CREATE_GROUP_REQUEST = "create_group_request/{$ARG_CONVERSATION_ID}"

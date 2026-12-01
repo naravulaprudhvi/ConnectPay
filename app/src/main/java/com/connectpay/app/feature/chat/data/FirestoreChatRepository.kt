@@ -473,6 +473,27 @@ class FirestoreChatRepository(
         Unit
     }
 
+    override suspend fun clearChatHistoryForMe(
+        conversationId: String,
+        currentUserId: String,
+    ): Result<Int> = suspendRunCatching {
+        check(firebase.isConfigured) { "Firebase is not configured." }
+        val convRef = firebase.firestore.collection(FirestorePaths.CONVERSATIONS).document(conversationId)
+        val snap = convRef.collection(FirestorePaths.MESSAGES).get().await()
+        val toHide = snap.documents.filter { doc ->
+            @Suppress("UNCHECKED_CAST")
+            val deletedFor = doc.get("deletedFor") as? Map<String, Any?>
+            deletedFor?.get(currentUserId) != true
+        }
+        toHide.chunked(400).forEach { chunk ->
+            val batch = firebase.firestore.batch()
+            chunk.forEach { doc -> batch.update(doc.reference, "deletedFor.$currentUserId", true) }
+            batch.commit().await()
+        }
+        convRef.update("unreadCounts.$currentUserId", 0L).await()
+        toHide.size
+    }
+
     override suspend fun deleteMessageForEveryone(
         conversationId: String,
         messageId: String,

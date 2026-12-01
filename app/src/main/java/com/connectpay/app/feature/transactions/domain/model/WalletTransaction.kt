@@ -7,6 +7,7 @@ enum class TransactionType {
     P2P_TRANSFER,
     GROUP_REQUEST_PAYMENT,
     GROUP_COLLECTION_CONTRIBUTION,
+    PRO_SUBSCRIPTION,
 }
 
 /** Immutable ledger entry. Named WalletTransaction to avoid clashing with Firestore's Transaction. */

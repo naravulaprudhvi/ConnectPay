@@ -140,6 +140,12 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // ConnectPay Pro simulated payment requests are server-managed via Render Admin SDK.
+    match /proPayments/{paymentId} {
+      allow read: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow write: if false;
+    }
+
     match /paymentRequests/{requestId} {
       allow read: if isSignedIn() && (
         request.auth.uid == resource.data.creatorId

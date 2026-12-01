@@ -64,6 +64,8 @@ import com.connectpay.app.feature.notifications.data.NotificationPermissionHelpe
 import com.connectpay.app.feature.notifications.presentation.NotificationsScreen
 import kotlinx.coroutines.launch
 import com.connectpay.app.feature.notifications.presentation.NotificationsViewModel
+import com.connectpay.app.feature.pro.presentation.ProScreen
+import com.connectpay.app.feature.pro.presentation.ProViewModel
 import com.connectpay.app.feature.profile.presentation.ProfileScreen
 import com.connectpay.app.feature.profile.presentation.ProfileViewModel
 import com.connectpay.app.feature.requests.presentation.CreateGroupRequestScreen
@@ -137,6 +139,7 @@ fun ConnectPayNavHost(
                 container.oneSignalManager.bindAuthenticatedUser(uid)
                 container.chatSyncCoordinator.startForUser(uid)
                 container.walletRepository.ensureWallet()
+                container.proRepository.refreshProStatus()
             }
             if (NotificationPermissionHelper.shouldShowOneTimePrePrompt(context)) {
                 showNotificationRationaleDialog = true
@@ -343,6 +346,7 @@ fun ConnectPayNavHost(
                     onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                     onOpenNotifications = { navController.navigate(Routes.NOTIFICATIONS) },
                     onOpenTransactions = { navController.navigate(Routes.TRANSACTIONS) },
+                    onOpenPro = { navController.navigate(Routes.PRO) },
                     onLogout = {
                         authViewModel.logout {
                             navController.navigate(Routes.SPLASH) { popUpTo(Routes.HOME) { inclusive = true } }
@@ -382,6 +386,7 @@ fun ConnectPayNavHost(
                     onSendMoney = { receiverId -> navController.navigate(Routes.sendMoney(receiverId)) },
                     onCreateGroupRequest = { convId -> navController.navigate(Routes.createGroupRequest(convId)) },
                     onOpenGroupRequest = { reqId -> navController.navigate(Routes.groupRequestDetail(reqId)) },
+                    onOpenPro = { navController.navigate(Routes.PRO) },
                 )
             }
             composable(
@@ -666,6 +671,18 @@ fun ConnectPayNavHost(
                 SettingsScreen(
                     viewModel = settingsViewModel,
                     oneSignalManager = container.oneSignalManager,
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable(Routes.PRO) {
+                val proViewModel: ProViewModel = viewModel(
+                    factory = ProViewModel.factory(
+                        authRepository = container.authRepository,
+                        proRepository = container.proRepository,
+                    ),
+                )
+                ProScreen(
+                    viewModel = proViewModel,
                     onBack = { navController.popBackStack() },
                 )
             }

@@ -149,18 +149,41 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun `deleteForEveryone replaces content for sender and rejects non-sender`() = runTest {
+    fun `deleteForEveryone requires active Pro and rejects non-sender or free or expired users`() = runTest {
         val chatRepo = FakeChatRepo("alice_bob")
+        val now = System.currentTimeMillis()
+        val aliceProfileFlow = MutableStateFlow<UserProfile?>(
+            UserProfile(
+                uid = "alice",
+                username = "Alice",
+                email = "alice@example.com",
+                subscriptionPlan = "CONNECTPAY_PRO",
+                subscriptionStatus = "ACTIVE",
+                subscriptionExpiresAtMillis = now + 10L * 86_400_000L,
+            ),
+        )
         val vmAlice = ChatViewModel(
             conversationId = "alice_bob",
-            authRepository = FakeAuthRepo("alice"),
+            authRepository = FakeAuthRepo("alice", aliceProfileFlow),
             userRepository = FakeUserRepo(),
             chatRepository = chatRepo,
             paymentRequestRepository = FakePaymentReqRepo(),
         )
         val vmBob = ChatViewModel(
             conversationId = "alice_bob",
-            authRepository = FakeAuthRepo("bob"),
+            authRepository = FakeAuthRepo(
+                "bob",
+                MutableStateFlow(
+                    UserProfile(
+                        uid = "bob",
+                        username = "Bob",
+                        email = "bob@example.com",
+                        subscriptionPlan = "CONNECTPAY_PRO",
+                        subscriptionStatus = "ACTIVE",
+                        subscriptionExpiresAtMillis = now + 10L * 86_400_000L,
+                    ),
+                ),
+            ),
             userRepository = FakeUserRepo(),
             chatRepository = chatRepo,
             paymentRequestRepository = FakePaymentReqRepo(),
@@ -173,7 +196,16 @@ class ChatViewModelTest {
                 receiverId = "bob",
                 content = "Sensitive secret",
                 sentAtMillis = 1_000L,
-                expiresAtMillis = System.currentTimeMillis() + 86_400_000L,
+                expiresAtMillis = now + 86_400_000L,
+            ),
+            Message(
+                id = "m2",
+                conversationId = "alice_bob",
+                senderId = "alice",
+                receiverId = "bob",
+                content = "Second message",
+                sentAtMillis = 2_000L,
+                expiresAtMillis = now + 86_400_000L,
             ),
         )
         advanceUntilIdle()
@@ -183,20 +215,47 @@ class ChatViewModelTest {
         advanceUntilIdle()
         assertTrue(chatRepo.deletedForEveryoneCalls.isEmpty())
 
-        // Alice (the sender) CAN delete for everyone.
+        // Alice (active Pro sender) CAN delete m1 for everyone.
         vmAlice.deleteForEveryone("m1")
         advanceUntilIdle()
         assertEquals(listOf("m1" to "alice"), chatRepo.deletedForEveryoneCalls)
-        val updated = chatRepo.messagesFlow.value.single()
+        val updated = chatRepo.messagesFlow.value.first { it.id == "m1" }
         assertTrue(updated.deletedForEveryone)
         assertEquals(Message.DELETED_FOR_EVERYONE_PLACEHOLDER, updated.content)
         assertNull(updated.imageUrl)
+
+        // When Alice's Pro expires, she loses access to Delete for Everyone and Clear Chat History,
+        // while existing messages and Delete for Me stay intact.
+        aliceProfileFlow.value = aliceProfileFlow.value?.copy(
+            subscriptionStatus = "EXPIRED",
+            subscriptionExpiresAtMillis = now - 60_000L,
+        )
+        advanceUntilIdle()
+        vmAlice.deleteForEveryone("m2")
+        vmAlice.clearChatHistory()
+        advanceUntilIdle()
+        assertEquals(1, chatRepo.deletedForEveryoneCalls.size)
+        assertTrue(chatRepo.clearedHistoryCalls.isEmpty())
+        assertEquals(2, chatRepo.messagesFlow.value.size)
+
+        // Re-activating Pro enables Clear Chat History cleanly.
+        aliceProfileFlow.value = aliceProfileFlow.value?.copy(
+            subscriptionStatus = "ACTIVE",
+            subscriptionExpiresAtMillis = now + 30L * 86_400_000L,
+        )
+        advanceUntilIdle()
+        vmAlice.clearChatHistory()
+        advanceUntilIdle()
+        assertEquals(listOf("alice_bob" to "alice"), chatRepo.clearedHistoryCalls)
     }
 
-    private class FakeAuthRepo(override val currentUserId: String?) : AuthRepository {
+    private class FakeAuthRepo(
+        override val currentUserId: String?,
+        private val profileFlow: MutableStateFlow<UserProfile?> = MutableStateFlow(null),
+    ) : AuthRepository {
         override val isFirebaseConfigured = true
         override fun observeSessionState(): Flow<SessionState> = MutableStateFlow(SessionState.SignedIn)
-        override fun observeCurrentUserProfile(): Flow<UserProfile?> = MutableStateFlow(null)
+        override fun observeCurrentUserProfile(): Flow<UserProfile?> = profileFlow
         override suspend fun register(username: String, email: String, password: String) = Result.success(Unit)
         override suspend fun login(email: String, password: String) = Result.success(Unit)
         override suspend fun logout() = Unit
@@ -230,6 +289,7 @@ class ChatViewModelTest {
         val readCalls = mutableListOf<List<String>>()
         val deletedForMeCalls = mutableListOf<Pair<String, String>>()
         val deletedForEveryoneCalls = mutableListOf<Pair<String, String>>()
+        val clearedHistoryCalls = mutableListOf<Pair<String, String>>()
 
         override fun observeConversations(userId: String) = MutableStateFlow(emptyList<Conversation>())
         override fun observeConversation(conversationId: String) = conversationFlow
@@ -306,6 +366,17 @@ class ChatViewModelTest {
                 }
             }
             return Result.success(Unit)
+        }
+
+        override suspend fun clearChatHistoryForMe(
+            conversationId: String,
+            currentUserId: String,
+        ): Result<Int> {
+            clearedHistoryCalls += conversationId to currentUserId
+            messagesFlow.value = messagesFlow.value.map {
+                it.copy(deletedFor = it.deletedFor + currentUserId)
+            }
+            return Result.success(messagesFlow.value.size)
         }
     }
 

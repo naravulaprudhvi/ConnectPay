@@ -211,6 +211,8 @@ fun TransactionRow(
     }
     val titleText = when {
         isDemoCredit -> transaction.description?.takeIf { it.isNotBlank() } ?: "Demo Wallet Credit"
+        transaction.type == TransactionType.PRO_SUBSCRIPTION ->
+            transaction.description?.takeIf { it.isNotBlank() } ?: "ConnectPay Pro (Demo)"
         transaction.type == TransactionType.GROUP_COLLECTION_CONTRIBUTION && isOutgoing ->
             transaction.description?.takeIf { it.isNotBlank() } ?: "Collection payment to $counterpartyName"
         transaction.type == TransactionType.GROUP_COLLECTION_CONTRIBUTION ->

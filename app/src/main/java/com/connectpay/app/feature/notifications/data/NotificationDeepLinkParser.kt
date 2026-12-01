@@ -127,6 +127,7 @@ object NotificationDeepLinkParser {
                 Routes.sendMoney(uid)
             }
             "wallet" -> Routes.WALLET
+            "pro" -> Routes.PRO
             "transactions" -> Routes.TRANSACTIONS
             "contacts" -> Routes.CONTACTS
             "notifications" -> Routes.NOTIFICATIONS

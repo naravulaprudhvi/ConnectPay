@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,15 +47,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.connectpay.app.core.common.DateTimeFormatter
 import com.connectpay.app.ui.components.ConnectPayTextField
 import com.connectpay.app.ui.components.ConnectPayTopBar
+import com.connectpay.app.ui.components.StatusBadge
 import com.connectpay.app.ui.components.UiStateHost
 import com.connectpay.app.ui.components.UserAvatar
+import com.connectpay.app.ui.theme.LocalConnectPayColors
 
 @Composable
 fun ProfileScreen(
@@ -62,11 +67,13 @@ fun ProfileScreen(
     onOpenSettings: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenTransactions: () -> Unit,
+    onOpenPro: () -> Unit = {},
     onLogout: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
+    val semantic = LocalConnectPayColors.current
 
     var showEditNameDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
@@ -135,11 +142,22 @@ fun ProfileScreen(
                             }
                         }
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        val isProActive = profile?.isProActive() == true
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Text(
                                 text = profile?.username ?: "ConnectPay User",
                                 style = MaterialTheme.typography.titleLarge,
                             )
+                            if (isProActive) {
+                                StatusBadge(
+                                    text = "PRO",
+                                    containerColor = Color(0xFFFEF3C7),
+                                    contentColor = Color(0xFF92400E),
+                                )
+                            }
                             if (profile != null && !data.isPreviewMode) {
                                 IconButton(
                                     onClick = {
@@ -207,7 +225,23 @@ fun ProfileScreen(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
+                    val proSubtitle = when {
+                        profile?.isProActive() == true -> {
+                            val rem = DateTimeFormatter.formatExpiryRemaining(profile.subscriptionExpiresAtMillis)
+                            "Pro Active${rem?.let { " · $it" } ?: ""} · Manage or renew"
+                        }
+                        profile?.subscriptionExpiresAtMillis != null ->
+                            "Expired · Renew for ₹1 (30 days)"
+                        else -> "Upgrade for ₹1 · 30-day demo pass"
+                    }
                     Column {
+                        ProfileMenuRow(
+                            icon = Icons.Default.WorkspacePremium,
+                            title = "ConnectPay Pro",
+                            subtitle = proSubtitle,
+                            onClick = onOpenPro,
+                        )
+                        HorizontalDivider()
                         ProfileMenuRow(
                             icon = Icons.Default.Notifications,
                             title = "Notifications",

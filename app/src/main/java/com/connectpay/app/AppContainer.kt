@@ -18,6 +18,8 @@ import com.connectpay.app.feature.notifications.data.FirestoreNotificationReposi
 import com.connectpay.app.feature.notifications.data.NotificationBackendClient
 import com.connectpay.app.feature.notifications.data.OneSignalManager
 import com.connectpay.app.feature.notifications.domain.NotificationRepository
+import com.connectpay.app.feature.pro.data.RenderProRepository
+import com.connectpay.app.feature.pro.domain.ProRepository
 import com.connectpay.app.feature.requests.data.FirestorePaymentRequestRepository
 import com.connectpay.app.feature.requests.domain.PaymentRequestRepository
 import com.connectpay.app.feature.transactions.data.FirestoreTransactionRepository
@@ -45,6 +47,7 @@ class AppContainer(context: Context) {
             oneSignalManager.bindAuthenticatedUser(uid)
             chatSyncCoordinator.startForUser(uid)
             walletRepository.ensureWallet()
+            proRepository.refreshProStatus()
         },
         onBeforeSignOut = { uid ->
             chatSyncCoordinator.stop()
@@ -52,6 +55,7 @@ class AppContainer(context: Context) {
             oneSignalManager.unbindUser()
         },
     )
+    val proRepository: ProRepository = RenderProRepository(firebase, authRepository, apiClient)
     val userRepository: UserRepository = FirestoreUserRepository(firebase, apiClient)
     val chatRepository: ChatRepository = FirestoreChatRepository(firebase, notificationBackendClient)
     val chatSyncCoordinator = ChatSyncCoordinator(chatRepository)

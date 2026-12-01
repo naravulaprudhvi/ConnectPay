@@ -60,14 +60,32 @@ class ConnectPayApiClient(
     suspend fun postJson(path: String, body: JSONObject): JSONObject =
         postJsonString(path, body.toString())
 
-    internal suspend fun postJsonString(path: String, payloadJson: String): JSONObject = withContext(ioDispatcher) {
+    suspend fun getJson(path: String): JSONObject =
+        requestJson(method = "GET", path = path, payloadJson = null, requireAuth = true)
+
+    suspend fun getPublicJson(path: String): JSONObject =
+        requestJson(method = "GET", path = path, payloadJson = null, requireAuth = false)
+
+    internal suspend fun postJsonString(path: String, payloadJson: String): JSONObject =
+        requestJson(method = "POST", path = path, payloadJson = payloadJson, requireAuth = true)
+
+    private suspend fun requestJson(
+        method: String,
+        path: String,
+        payloadJson: String?,
+        requireAuth: Boolean,
+    ): JSONObject = withContext(ioDispatcher) {
         val root = normalizedBaseUrl()
             ?: throw IllegalStateException("Backend server URL is not configured.")
         val normalizedPath = if (path.startsWith("/")) path else "/$path"
         val endpoint = "$root$normalizedPath"
 
-        var currentToken = runCatching { tokenProvider(false) }.getOrNull()
-            ?: throw ConnectPayApiException(401, "Sign in to continue.")
+        var currentToken: String? = if (requireAuth) {
+            runCatching { tokenProvider(false) }.getOrNull()
+                ?: throw ConnectPayApiException(401, "Sign in to continue.")
+        } else {
+            null
+        }
 
         var lastResponse: ApiHttpResponse? = null
         var lastNetworkError: IOException? = null
@@ -75,7 +93,11 @@ class ConnectPayApiClient(
         for (attempt in 1..MAX_ATTEMPTS) {
             lastNetworkError = null
             val attemptResponse = try {
-                transport(endpoint, currentToken, payloadJson)
+                if (method == "GET") {
+                    defaultHttpGet(endpoint, currentToken)
+                } else {
+                    transport(endpoint, currentToken.orEmpty(), payloadJson ?: "{}")
+                }
             } catch (io: IOException) {
                 lastNetworkError = io
                 null
@@ -83,12 +105,16 @@ class ConnectPayApiClient(
 
             if (attemptResponse != null) {
                 var effectiveResponse = attemptResponse
-                if (effectiveResponse.statusCode == 401) {
+                if (requireAuth && effectiveResponse.statusCode == 401) {
                     val refreshed = runCatching { tokenProvider(true) }.getOrNull()
                     if (!refreshed.isNullOrBlank()) {
                         currentToken = refreshed
                         effectiveResponse = try {
-                            transport(endpoint, currentToken, payloadJson)
+                            if (method == "GET") {
+                                defaultHttpGet(endpoint, currentToken)
+                            } else {
+                                transport(endpoint, currentToken, payloadJson ?: "{}")
+                            }
                         } catch (io: IOException) {
                             lastNetworkError = io
                             null
@@ -158,6 +184,25 @@ class ConnectPayApiClient(
                     writer.write(payloadJson)
                     writer.flush()
                 }
+                val code = connection.responseCode
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                ApiHttpResponse(code, text)
+            } finally {
+                connection.disconnect()
+            }
+        }
+
+        fun defaultHttpGet(endpointUrl: String, idToken: String?): ApiHttpResponse {
+            val connection = (URL(endpointUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                if (!idToken.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $idToken")
+                }
+            }
+            return try {
                 val code = connection.responseCode
                 val stream = if (code in 200..299) connection.inputStream else connection.errorStream
                 val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""

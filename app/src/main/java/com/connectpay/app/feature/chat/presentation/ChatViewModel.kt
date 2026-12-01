@@ -28,6 +28,7 @@ data class ChatUiData(
     val conversationId: String,
     val conversation: Conversation? = null,
     val currentUserId: String,
+    val isCurrentUserProActive: Boolean = false,
     val otherUser: UserProfile? = null,
     val otherUserId: String? = null,
     val memberDirectory: Map<String, UserProfile> = emptyMap(),
@@ -130,6 +131,10 @@ class ChatViewModel(
     fun deleteForEveryone(messageId: String) {
         val currentState = (_uiState.value as? UiState.Success)?.data ?: return
         val currentUid = authRepository.currentUserId ?: return
+        if (!currentState.isCurrentUserProActive) {
+            sendError.value = "Delete for everyone requires ConnectPay Pro."
+            return
+        }
         val target = currentState.messages.firstOrNull { it.id == messageId } ?: return
         if (target.senderId != currentUid || target.deletedForEveryone) return
 
@@ -143,6 +148,27 @@ class ChatViewModel(
             ).onFailure { e ->
                 sendError.value = e.localizedMessage ?: "Could not delete message for everyone."
             }
+        }
+    }
+
+    fun clearChatHistory(onSuccess: (Int) -> Unit = {}) {
+        val currentState = (_uiState.value as? UiState.Success)?.data ?: return
+        val currentUid = authRepository.currentUserId ?: return
+        if (!currentState.isCurrentUserProActive) {
+            sendError.value = "Clearing complete chat history requires ConnectPay Pro."
+            return
+        }
+        viewModelScope.launch {
+            sendError.value = null
+            chatRepository.clearChatHistoryForMe(
+                conversationId = conversationId,
+                currentUserId = currentUid,
+            ).fold(
+                onSuccess = { clearedCount -> onSuccess(clearedCount) },
+                onFailure = { e ->
+                    sendError.value = e.localizedMessage ?: "Could not clear chat history."
+                },
+            )
         }
     }
 
@@ -170,11 +196,14 @@ class ChatViewModel(
                     chatRepository.observeConversation(conversationId),
                     chatRepository.observeMessages(conversationId),
                     paymentRequestRepository.observeRequestsForConversation(conversationId),
-                ) { conv, messages, requests -> Triple(conv, messages, requests) },
+                    authRepository.observeCurrentUserProfile(),
+                ) { conv, messages, requests, selfProfile ->
+                    ChatStreams(conv, messages, requests, selfProfile)
+                },
                 isSending,
                 sendError,
                 isConversationVisible,
-            ) { (conv, messages, requests), sending, error, visible ->
+            ) { (conv, messages, requests, selfProfile), sending, error, visible ->
                 val isGroup = conv?.type == ConversationType.GROUP
                 val resolvedOtherId = if (isGroup) {
                     null
@@ -260,6 +289,7 @@ class ChatViewModel(
                     conversationId = conversationId,
                     conversation = conv,
                     currentUserId = currentUid,
+                    isCurrentUserProActive = selfProfile?.isProActive() == true,
                     otherUser = resolvedOtherId?.let { users[it] },
                     otherUserId = resolvedOtherId,
                     memberDirectory = users,
@@ -277,6 +307,13 @@ class ChatViewModel(
                 }
         }
     }
+
+    private data class ChatStreams(
+        val conversation: Conversation?,
+        val messages: List<Message>,
+        val requests: List<GroupPaymentRequest>,
+        val selfProfile: UserProfile?,
+    )
 
     companion object {
         internal fun filterVisibleMessages(

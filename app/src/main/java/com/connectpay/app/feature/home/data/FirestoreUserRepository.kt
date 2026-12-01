@@ -458,6 +458,6 @@ class FirestoreUserRepository(
 
     private companion object {
         const val NEGATIVE_CACHE_TTL_MS = 60_000L
-        val SYNTHETIC_SYSTEM_IDS = setOf("SYSTEM_DEMO", "SYSTEM", "GROUP_COLLECTION")
+        val SYNTHETIC_SYSTEM_IDS = setOf("SYSTEM_DEMO", "SYSTEM", "GROUP_COLLECTION", "CONNECTPAY_PRO")
     }
 }

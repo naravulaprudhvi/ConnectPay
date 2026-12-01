@@ -60,4 +60,9 @@ interface ChatRepository {
         currentUserId: String,
         isGroup: Boolean,
     ): Result<Unit>
+
+    suspend fun clearChatHistoryForMe(
+        conversationId: String,
+        currentUserId: String,
+    ): Result<Int> = Result.success(0)
 }

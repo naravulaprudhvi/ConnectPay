@@ -274,5 +274,10 @@ internal fun DocumentSnapshot.toUserProfile(): UserProfile? {
         email = email,
         photoUrl = getString("photoUrl"),
         createdAtMillis = getTimestamp("createdAt")?.toDate()?.time,
+        subscriptionPlan = getString("subscriptionPlan"),
+        subscriptionStatus = getString("subscriptionStatus"),
+        subscriptionStartedAtMillis = getTimestamp("subscriptionStartedAt")?.toDate()?.time,
+        subscriptionExpiresAtMillis = getTimestamp("subscriptionExpiresAt")?.toDate()?.time,
+        lastPaymentId = getString("lastPaymentId"),
     )
 }
